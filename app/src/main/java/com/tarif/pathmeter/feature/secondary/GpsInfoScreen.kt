@@ -1,5 +1,7 @@
 package com.tarif.pathmeter.feature.secondary
 
+import android.content.Intent
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -22,19 +24,23 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.GpsFixed
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.MyLocation
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SatelliteAlt
 import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.SignalCellularAlt
 import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.material.icons.rounded.Terrain
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -52,6 +58,9 @@ import com.tarif.pathmeter.core.theme.PathMeterThemeTokens
 import com.tarif.pathmeter.core.theme.TelemetryTextStyles
 import com.tarif.pathmeter.core.ui.components.GlassCard
 import com.tarif.pathmeter.core.ui.components.MetricTile
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 @Composable
 fun GpsInfoScreen(
@@ -72,6 +81,12 @@ fun GpsInfoScreen(
     val permissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions(),
     ) { onRefresh() }
+
+    val formattedLastFix = telemetry.lastValidFixTimestampMs?.let { ts ->
+        val time = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date(ts))
+        val age = telemetry.lastFixAgeSeconds
+        if (age != null) "$time (${age}s ago)" else time
+    } ?: stringResource(R.string.value_unavailable)
 
     Column(
         modifier = modifier
@@ -171,7 +186,7 @@ fun GpsInfoScreen(
             )
         }
 
-        // Detailed Diagnostics Card
+        // Live Detailed Diagnostics Card
         GlassCard(
             modifier = Modifier.fillMaxWidth(),
             contentPadding = PaddingValues(16.dp),
@@ -199,9 +214,27 @@ fun GpsInfoScreen(
             )
             HorizontalDivider(color = tokens.hairline, modifier = Modifier.padding(vertical = 10.dp))
             DiagnosticRow(
+                icon = Icons.Rounded.SignalCellularAlt,
+                title = "Mean C/N₀ Signal",
+                value = telemetry.meanCn0DbHz?.let { "%.1f dB-Hz".format(it) } ?: "--",
+            )
+            HorizontalDivider(color = tokens.hairline, modifier = Modifier.padding(vertical = 10.dp))
+            DiagnosticRow(
                 icon = Icons.Rounded.Schedule,
                 title = stringResource(R.string.gps_last_fix_title),
-                value = telemetry.lastValidFixTimestampMs?.toString() ?: "Awaiting Phase 2",
+                value = formattedLastFix,
+            )
+            HorizontalDivider(color = tokens.hairline, modifier = Modifier.padding(vertical = 10.dp))
+            DiagnosticRow(
+                icon = Icons.Rounded.Terrain,
+                title = "Altitude (WGS84)",
+                value = telemetry.altitudeMeters?.let { "%.1f m".format(it) } ?: "--",
+            )
+            HorizontalDivider(color = tokens.hairline, modifier = Modifier.padding(vertical = 10.dp))
+            DiagnosticRow(
+                icon = Icons.Rounded.Explore,
+                title = "Bearing",
+                value = telemetry.bearingDegrees?.let { "%.0f°".format(it) } ?: "--",
             )
             HorizontalDivider(color = tokens.hairline, modifier = Modifier.padding(vertical = 10.dp))
             DiagnosticRow(
@@ -213,7 +246,12 @@ fun GpsInfoScreen(
             DiagnosticRow(
                 icon = Icons.Rounded.Sync,
                 title = stringResource(R.string.gps_reconnection_title),
-                value = "Standby (Phase 2)",
+                value = when {
+                    telemetry.isListening && telemetry.reconnectionAttempts > 0 ->
+                        "Retrying (${telemetry.reconnectionAttempts})"
+                    telemetry.isListening -> "Active"
+                    else -> "Standby"
+                },
             )
         }
 
@@ -254,6 +292,27 @@ fun GpsInfoScreen(
                 ) {
                     Text(
                         text = stringResource(R.string.action_grant_location),
+                        style = MaterialTheme.typography.labelLarge,
+                    )
+                }
+            }
+
+            if (!providerEnabled) {
+                Spacer(modifier = Modifier.height(10.dp))
+                OutlinedButton(
+                    onClick = {
+                        runCatching {
+                            context.startActivity(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS))
+                        }
+                    },
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("gps_info_open_settings_button"),
+                ) {
+                    Text(
+                        text = stringResource(R.string.action_enable_gps),
                         style = MaterialTheme.typography.labelLarge,
                     )
                 }

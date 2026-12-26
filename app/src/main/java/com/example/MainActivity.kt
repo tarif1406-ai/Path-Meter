@@ -23,4 +23,11 @@ class MainActivity : ComponentActivity() {
             PathMeterApp(appContainer = appContainer)
         }
     }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        if (::appContainer.isInitialized) {
+            appContainer.release()
+        }
+    }
 }

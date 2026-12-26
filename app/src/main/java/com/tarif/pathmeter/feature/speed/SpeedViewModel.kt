@@ -56,6 +56,10 @@ class SpeedViewModel(
         telemetryRepository.refreshDeviceCapabilityStatus()
     }
 
+    fun resetSessionStats() {
+        telemetryRepository.resetSessionStats()
+    }
+
     class Factory(
         private val settingsRepository: SettingsRepository,
         private val telemetryRepository: TelemetryRepository,

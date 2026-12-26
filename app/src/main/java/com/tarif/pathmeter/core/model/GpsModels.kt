@@ -3,6 +3,7 @@ package com.tarif.pathmeter.core.model
 enum class GpsConnectionState {
     ENGINE_OFFLINE,
     PERMISSION_REQUIRED,
+    GPS_DISABLED,
     SEARCHING,
     SIGNAL_WEAK,
     LOCKED,
@@ -22,17 +23,25 @@ data class GpsTelemetrySnapshot(
     val connectionState: GpsConnectionState = GpsConnectionState.ENGINE_OFFLINE,
     val signalQuality: GpsSignalQuality = GpsSignalQuality.UNAVAILABLE,
     val currentSpeedMs: Float? = null,
+    val rawSpeedMs: Float? = null,
     val maxSpeedMs: Float? = null,
     val avgSpeedMs: Float? = null,
     val horizontalAccuracyMeters: Float? = null,
     val speedAccuracyMs: Float? = null,
+    val altitudeMeters: Double? = null,
+    val bearingDegrees: Float? = null,
     val satellitesInView: Int? = null,
     val satellitesUsed: Int? = null,
+    val meanCn0DbHz: Float? = null,
     val lastValidFixTimestampMs: Long? = null,
+    val lastFixAgeSeconds: Long? = null,
     val isStationary: Boolean = false,
     val isStale: Boolean = false,
+    val isOverSpeedLimit: Boolean = false,
     val hasLocationPermission: Boolean = false,
     val isGpsProviderEnabled: Boolean = false,
+    val isListening: Boolean = false,
+    val reconnectionAttempts: Int = 0,
 )
 
 enum class GpsUpdateProfile(

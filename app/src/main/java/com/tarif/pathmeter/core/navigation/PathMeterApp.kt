@@ -20,6 +20,9 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavGraph.Companion.findStartDestination
@@ -56,6 +59,23 @@ fun PathMeterApp(appContainer: AppContainer) {
         ),
     )
     val settings by settingsViewModel.settings.collectAsStateWithLifecycle()
+
+    // Bind live GPS engine to foreground app lifecycle (Phase 4 moves active trips to a Foreground Service).
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, appContainer) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_START -> appContainer.telemetryRepository.startListening()
+                Lifecycle.Event.ON_STOP -> appContainer.telemetryRepository.stopListening()
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            appContainer.telemetryRepository.stopListening()
+        }
+    }
 
     // Apply real keep-screen-on window flag when toggled in Settings
     val view = LocalView.current
@@ -136,6 +156,7 @@ fun PathMeterApp(appContainer: AppContainer) {
                                 onSelectUnit = vm::selectUnit,
                                 onOpenGpsInfo = { navController.navigate(PathMeterRoutes.GPS_INFO) },
                                 onRefreshCapabilities = vm::refreshCapabilities,
+                                onResetStats = vm::resetSessionStats,
                             )
                         }
 

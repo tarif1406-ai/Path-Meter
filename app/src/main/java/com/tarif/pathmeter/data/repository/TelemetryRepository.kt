@@ -1,66 +1,337 @@
 package com.tarif.pathmeter.data.repository
 
 import android.content.Context
+import android.os.SystemClock
+import com.tarif.pathmeter.core.alerts.SpeedAlertController
+import com.tarif.pathmeter.core.gps.FilteredTelemetryOutput
+import com.tarif.pathmeter.core.gps.GpsSpeedFilter
+import com.tarif.pathmeter.core.gps.LocationEngine
+import com.tarif.pathmeter.core.gps.LocationEngineListener
+import com.tarif.pathmeter.core.gps.RawGpsFix
+import com.tarif.pathmeter.core.gps.SatelliteSummary
+import com.tarif.pathmeter.core.model.AppSettings
 import com.tarif.pathmeter.core.model.GpsConnectionState
+import com.tarif.pathmeter.core.model.GpsSignalQuality
 import com.tarif.pathmeter.core.model.GpsTelemetrySnapshot
 import com.tarif.pathmeter.core.model.MovementMode
 import com.tarif.pathmeter.core.permission.PermissionRequirements
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 
 interface TelemetryRepository {
     val telemetry: StateFlow<GpsTelemetrySnapshot>
     val activeMode: StateFlow<MovementMode>
     fun setActiveMode(mode: MovementMode)
+    fun startListening()
+    fun stopListening()
     fun refreshDeviceCapabilityStatus()
+    fun resetSessionStats()
+    fun release()
 }
 
 /**
- * Phase 1 standby repository: reports real device permission and GPS provider state
- * without fabricating speed, coordinates, accuracy, or satellite readings.
- * Phase 2 attaches Android LocationManager (GPS_PROVIDER) and GnssStatus callbacks.
+ * Live offline-first GPS telemetry repository combining Android LocationManager (GPS_PROVIDER),
+ * GnssStatus satellites, adaptive low-latency filtering, stale/signal-lost watchdog, and alerts.
  */
-class StandbyTelemetryRepository(
+class LiveGpsTelemetryRepository(
     private val context: Context,
-    initialMode: MovementMode = MovementMode.CAR,
-) : TelemetryRepository {
+    private val settingsRepository: SettingsRepository,
+) : TelemetryRepository, LocationEngineListener {
 
-    private val _activeMode = MutableStateFlow(initialMode)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val locationEngine = LocationEngine(context)
+    private val speedFilter = GpsSpeedFilter()
+    private val alertController = SpeedAlertController(context)
+
+    private var latestSettings = AppSettings()
+    private var defaultModeSynced = false
+    private var wantListening = false
+    private var watchdogJob: Job? = null
+    private var wasSignalLost = false
+
+    private val _activeMode = MutableStateFlow(MovementMode.CAR)
     override val activeMode: StateFlow<MovementMode> = _activeMode.asStateFlow()
 
     private val _telemetry = MutableStateFlow(buildInitialSnapshot())
     override val telemetry: StateFlow<GpsTelemetrySnapshot> = _telemetry.asStateFlow()
 
+    init {
+        scope.launch {
+            settingsRepository.settings.collectLatest { settings ->
+                val previousProfile = latestSettings.gpsUpdateProfile
+                latestSettings = settings
+                if (!defaultModeSynced) {
+                    defaultModeSynced = true
+                    _activeMode.value = settings.defaultMode
+                }
+                if (wantListening && previousProfile != settings.gpsUpdateProfile) {
+                    attachEngineIfReady()
+                }
+                updateOverLimitFlag()
+            }
+        }
+    }
+
     override fun setActiveMode(mode: MovementMode) {
         _activeMode.value = mode
+        updateOverLimitFlag()
+    }
+
+    override fun startListening() {
+        wantListening = true
+        attachEngineIfReady()
+        startWatchdog()
+    }
+
+    override fun stopListening() {
+        wantListening = false
+        watchdogJob?.cancel()
+        watchdogJob = null
+        locationEngine.stop()
+        _telemetry.update { it.copy(isListening = false) }
     }
 
     override fun refreshDeviceCapabilityStatus() {
-        val hasPerm = PermissionRequirements.hasAnyLocationPermission(context)
-        val providerEnabled = PermissionRequirements.isGpsProviderEnabled(context)
+        if (wantListening) {
+            attachEngineIfReady()
+        } else {
+            val hasPerm = PermissionRequirements.hasAnyLocationPermission(context)
+            val providerEnabled = locationEngine.isProviderEnabled()
+            _telemetry.update { current ->
+                current.copy(
+                    hasLocationPermission = hasPerm,
+                    isGpsProviderEnabled = providerEnabled,
+                    connectionState = when {
+                        !hasPerm -> GpsConnectionState.PERMISSION_REQUIRED
+                        !providerEnabled -> GpsConnectionState.GPS_DISABLED
+                        else -> current.connectionState
+                    },
+                )
+            }
+        }
+    }
+
+    override fun resetSessionStats() {
+        speedFilter.resetSessionStats()
+        _telemetry.update { it.copy(maxSpeedMs = null, avgSpeedMs = null) }
+    }
+
+    override fun release() {
+        stopListening()
+        alertController.release()
+        scope.cancel()
+    }
+
+    override fun onGpsFix(fix: RawGpsFix) {
+        val output = speedFilter.processFix(fix, _activeMode.value)
+        if (output.connectionState == GpsConnectionState.LOCKED ||
+            output.connectionState == GpsConnectionState.SIGNAL_WEAK
+        ) {
+            wasSignalLost = false
+        }
+        applyFilteredOutput(output)
+    }
+
+    override fun onSatelliteStatus(summary: SatelliteSummary) {
         _telemetry.update { current ->
             current.copy(
-                hasLocationPermission = hasPerm,
-                isGpsProviderEnabled = providerEnabled,
-                connectionState = if (!hasPerm) {
+                satellitesInView = summary.satellitesInView,
+                satellitesUsed = summary.satellitesUsed,
+                meanCn0DbHz = summary.meanCn0DbHz,
+            )
+        }
+    }
+
+    override fun onProviderAvailabilityChanged(enabled: Boolean) {
+        if (!enabled) {
+            speedFilter.clearAll()
+            _telemetry.update { current ->
+                current.copy(
+                    isGpsProviderEnabled = false,
+                    isListening = false,
+                    connectionState = GpsConnectionState.GPS_DISABLED,
+                    signalQuality = GpsSignalQuality.UNAVAILABLE,
+                    currentSpeedMs = null,
+                    rawSpeedMs = null,
+                    horizontalAccuracyMeters = null,
+                    speedAccuracyMs = null,
+                    altitudeMeters = null,
+                    bearingDegrees = null,
+                    satellitesInView = null,
+                    satellitesUsed = null,
+                    meanCn0DbHz = null,
+                    lastFixAgeSeconds = null,
+                    isStationary = false,
+                    isStale = false,
+                    isOverSpeedLimit = false,
+                )
+            }
+        } else {
+            _telemetry.update { current ->
+                current.copy(
+                    isGpsProviderEnabled = true,
+                    connectionState = if (current.hasLocationPermission) {
+                        GpsConnectionState.SEARCHING
+                    } else {
+                        GpsConnectionState.PERMISSION_REQUIRED
+                    },
+                )
+            }
+            if (wantListening) {
+                attachEngineIfReady()
+            }
+        }
+    }
+
+    private fun attachEngineIfReady() {
+        val hasPerm = PermissionRequirements.hasAnyLocationPermission(context)
+        val providerEnabled = locationEngine.isProviderEnabled()
+
+        if (!hasPerm) {
+            locationEngine.stop()
+            _telemetry.update {
+                it.copy(
+                    hasLocationPermission = false,
+                    isGpsProviderEnabled = providerEnabled,
+                    isListening = false,
+                    connectionState = GpsConnectionState.PERMISSION_REQUIRED,
+                    currentSpeedMs = null,
+                    rawSpeedMs = null,
+                    isOverSpeedLimit = false,
+                )
+            }
+            return
+        }
+
+        if (!providerEnabled) {
+            locationEngine.stop()
+            _telemetry.update {
+                it.copy(
+                    hasLocationPermission = true,
+                    isGpsProviderEnabled = false,
+                    isListening = false,
+                    connectionState = GpsConnectionState.GPS_DISABLED,
+                    currentSpeedMs = null,
+                    rawSpeedMs = null,
+                    isOverSpeedLimit = false,
+                )
+            }
+            return
+        }
+
+        val started = locationEngine.start(latestSettings.gpsUpdateProfile, this)
+        _telemetry.update { current ->
+            val nextState = when (current.connectionState) {
+                GpsConnectionState.ENGINE_OFFLINE,
+                GpsConnectionState.PERMISSION_REQUIRED,
+                GpsConnectionState.GPS_DISABLED,
+                -> GpsConnectionState.SEARCHING
+                else -> current.connectionState
+            }
+            current.copy(
+                hasLocationPermission = true,
+                isGpsProviderEnabled = true,
+                isListening = started,
+                connectionState = if (started) nextState else GpsConnectionState.ENGINE_OFFLINE,
+            )
+        }
+    }
+
+    private fun startWatchdog() {
+        if (watchdogJob?.isActive == true) return
+        watchdogJob = scope.launch {
+            while (isActive) {
+                delay(1_000L)
+                val current = _telemetry.value
+                if (!current.hasLocationPermission || !current.isGpsProviderEnabled) continue
+
+                val output = speedFilter.evaluateFreshness(SystemClock.elapsedRealtimeNanos())
+                if (output.connectionState == GpsConnectionState.SIGNAL_LOST) {
+                    if (!wasSignalLost && current.lastValidFixTimestampMs != null) {
+                        wasSignalLost = true
+                        alertController.onGpsSignalLost(latestSettings)
+                    }
+                    _telemetry.update { it.copy(reconnectionAttempts = it.reconnectionAttempts + 1) }
+                    if (!current.isListening) {
+                        attachEngineIfReady()
+                    }
+                }
+                applyFilteredOutput(output)
+            }
+        }
+    }
+
+    private fun applyFilteredOutput(output: FilteredTelemetryOutput) {
+        val mode = _activeMode.value
+        val limitMs = latestSettings.speedLimitKmhFor(mode) / 3.6f
+        val isOverLimit = output.currentSpeedMs != null &&
+            !output.isStale &&
+            output.currentSpeedMs > limitMs
+
+        if (isOverLimit && output.currentSpeedMs != null) {
+            alertController.onSpeedLimitExceeded(
+                settings = latestSettings,
+                mode = mode,
+                currentSpeedMs = output.currentSpeedMs,
+            )
+        }
+
+        _telemetry.update { current ->
+            current.copy(
+                connectionState = if (!current.hasLocationPermission) {
                     GpsConnectionState.PERMISSION_REQUIRED
+                } else if (!current.isGpsProviderEnabled) {
+                    GpsConnectionState.GPS_DISABLED
                 } else {
-                    GpsConnectionState.ENGINE_OFFLINE
+                    output.connectionState
                 },
+                signalQuality = output.signalQuality,
+                currentSpeedMs = output.currentSpeedMs,
+                rawSpeedMs = output.rawSpeedMs,
+                maxSpeedMs = output.maxSpeedMs,
+                avgSpeedMs = output.avgSpeedMs,
+                horizontalAccuracyMeters = output.horizontalAccuracyMeters,
+                speedAccuracyMs = output.speedAccuracyMs,
+                altitudeMeters = output.altitudeMeters,
+                bearingDegrees = output.bearingDegrees,
+                lastValidFixTimestampMs = output.lastValidFixTimestampMs,
+                lastFixAgeSeconds = output.lastFixAgeSeconds,
+                isStationary = output.isStationary,
+                isStale = output.isStale,
+                isOverSpeedLimit = isOverLimit,
+            )
+        }
+    }
+
+    private fun updateOverLimitFlag() {
+        _telemetry.update { current ->
+            val speed = current.currentSpeedMs
+            val limitMs = latestSettings.speedLimitKmhFor(_activeMode.value) / 3.6f
+            current.copy(
+                isOverSpeedLimit = speed != null && !current.isStale && speed > limitMs,
             )
         }
     }
 
     private fun buildInitialSnapshot(): GpsTelemetrySnapshot {
         val hasPerm = PermissionRequirements.hasAnyLocationPermission(context)
-        val providerEnabled = PermissionRequirements.isGpsProviderEnabled(context)
+        val providerEnabled = locationEngine.isProviderEnabled()
         return GpsTelemetrySnapshot(
-            connectionState = if (!hasPerm) {
-                GpsConnectionState.PERMISSION_REQUIRED
-            } else {
-                GpsConnectionState.ENGINE_OFFLINE
+            connectionState = when {
+                !hasPerm -> GpsConnectionState.PERMISSION_REQUIRED
+                !providerEnabled -> GpsConnectionState.GPS_DISABLED
+                else -> GpsConnectionState.ENGINE_OFFLINE
             },
             hasLocationPermission = hasPerm,
             isGpsProviderEnabled = providerEnabled,

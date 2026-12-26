@@ -47,6 +47,7 @@ fun GpsStatusBadge(
         GpsConnectionState.SEARCHING -> Quad("SEARCHING", colors.primary, colors.primaryContainer, Icons.Rounded.GpsNotFixed)
         GpsConnectionState.STALE -> Quad("STALE FIX", tokens.warning, tokens.warningContainer, Icons.Rounded.GpsNotFixed)
         GpsConnectionState.SIGNAL_LOST -> Quad("NO SIGNAL", tokens.danger, tokens.dangerContainer, Icons.Rounded.GpsOff)
+        GpsConnectionState.GPS_DISABLED -> Quad("GPS OFF", tokens.danger, tokens.dangerContainer, Icons.Rounded.GpsOff)
         GpsConnectionState.PERMISSION_REQUIRED -> Quad("PERM NEEDED", tokens.warning, tokens.warningContainer, Icons.Rounded.GpsOff)
         GpsConnectionState.ENGINE_OFFLINE -> Quad("GPS STANDBY", colors.onSurfaceVariant, colors.surfaceContainerHigh, Icons.Rounded.GpsNotFixed)
     }
