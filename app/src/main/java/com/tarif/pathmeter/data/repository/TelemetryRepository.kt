@@ -7,6 +7,7 @@ import com.tarif.pathmeter.core.gps.FilteredTelemetryOutput
 import com.tarif.pathmeter.core.gps.GpsSpeedFilter
 import com.tarif.pathmeter.core.gps.LocationEngine
 import com.tarif.pathmeter.core.gps.LocationEngineListener
+import com.tarif.pathmeter.core.gps.LocationEngineStartResult
 import com.tarif.pathmeter.core.gps.RawGpsFix
 import com.tarif.pathmeter.core.gps.SatelliteSummary
 import com.tarif.pathmeter.core.model.AppSettings
@@ -57,6 +58,7 @@ class LiveGpsTelemetryRepository(
     private var latestSettings = AppSettings()
     private var defaultModeSynced = false
     private var wantListening = false
+    private var isAttaching = false
     private var watchdogJob: Job? = null
     private var wasSignalLost = false
 
@@ -188,63 +190,80 @@ class LiveGpsTelemetryRepository(
                     },
                 )
             }
-            if (wantListening) {
+            if (wantListening && !locationEngine.isRunning()) {
                 attachEngineIfReady()
             }
         }
     }
 
     private fun attachEngineIfReady() {
-        val hasPerm = PermissionRequirements.hasAnyLocationPermission(context)
-        val providerEnabled = locationEngine.isProviderEnabled()
+        if (isAttaching) return
+        isAttaching = true
+        try {
+            val result = locationEngine.start(latestSettings.gpsUpdateProfile, this)
+            val hasPerm = PermissionRequirements.hasAnyLocationPermission(context)
+            val providerEnabled = locationEngine.isProviderEnabled()
 
-        if (!hasPerm) {
-            locationEngine.stop()
-            _telemetry.update {
-                it.copy(
-                    hasLocationPermission = false,
-                    isGpsProviderEnabled = providerEnabled,
-                    isListening = false,
-                    connectionState = GpsConnectionState.PERMISSION_REQUIRED,
-                    currentSpeedMs = null,
-                    rawSpeedMs = null,
-                    isOverSpeedLimit = false,
-                )
-            }
-            return
-        }
+            when (result) {
+                LocationEngineStartResult.PERMISSION_MISSING -> {
+                    _telemetry.update {
+                        it.copy(
+                            hasLocationPermission = false,
+                            isGpsProviderEnabled = providerEnabled,
+                            isListening = false,
+                            connectionState = GpsConnectionState.PERMISSION_REQUIRED,
+                            currentSpeedMs = null,
+                            rawSpeedMs = null,
+                            isOverSpeedLimit = false,
+                        )
+                    }
+                }
 
-        if (!providerEnabled) {
-            locationEngine.stop()
-            _telemetry.update {
-                it.copy(
-                    hasLocationPermission = true,
-                    isGpsProviderEnabled = false,
-                    isListening = false,
-                    connectionState = GpsConnectionState.GPS_DISABLED,
-                    currentSpeedMs = null,
-                    rawSpeedMs = null,
-                    isOverSpeedLimit = false,
-                )
-            }
-            return
-        }
+                LocationEngineStartResult.PROVIDER_DISABLED -> {
+                    _telemetry.update {
+                        it.copy(
+                            hasLocationPermission = hasPerm,
+                            isGpsProviderEnabled = false,
+                            isListening = false,
+                            connectionState = GpsConnectionState.GPS_DISABLED,
+                            currentSpeedMs = null,
+                            rawSpeedMs = null,
+                            isOverSpeedLimit = false,
+                        )
+                    }
+                }
 
-        val started = locationEngine.start(latestSettings.gpsUpdateProfile, this)
-        _telemetry.update { current ->
-            val nextState = when (current.connectionState) {
-                GpsConnectionState.ENGINE_OFFLINE,
-                GpsConnectionState.PERMISSION_REQUIRED,
-                GpsConnectionState.GPS_DISABLED,
-                -> GpsConnectionState.SEARCHING
-                else -> current.connectionState
+                LocationEngineStartResult.STARTED -> {
+                    _telemetry.update { current ->
+                        val nextState = when (current.connectionState) {
+                            GpsConnectionState.ENGINE_OFFLINE,
+                            GpsConnectionState.PERMISSION_REQUIRED,
+                            GpsConnectionState.GPS_DISABLED,
+                            -> GpsConnectionState.SEARCHING
+                            else -> current.connectionState
+                        }
+                        current.copy(
+                            hasLocationPermission = true,
+                            isGpsProviderEnabled = true,
+                            isListening = true,
+                            connectionState = nextState,
+                        )
+                    }
+                }
+
+                LocationEngineStartResult.FAILED -> {
+                    _telemetry.update { current ->
+                        current.copy(
+                            hasLocationPermission = hasPerm,
+                            isGpsProviderEnabled = providerEnabled,
+                            isListening = false,
+                            connectionState = GpsConnectionState.ENGINE_OFFLINE,
+                        )
+                    }
+                }
             }
-            current.copy(
-                hasLocationPermission = true,
-                isGpsProviderEnabled = true,
-                isListening = started,
-                connectionState = if (started) nextState else GpsConnectionState.ENGINE_OFFLINE,
-            )
+        } finally {
+            isAttaching = false
         }
     }
 
@@ -254,7 +273,21 @@ class LiveGpsTelemetryRepository(
             while (isActive) {
                 delay(1_000L)
                 val current = _telemetry.value
-                if (!current.hasLocationPermission || !current.isGpsProviderEnabled) continue
+                val providerEnabledNow = locationEngine.isProviderEnabled()
+                if (providerEnabledNow != current.isGpsProviderEnabled) {
+                    onProviderAvailabilityChanged(providerEnabledNow)
+                    continue
+                }
+                if (!current.hasLocationPermission || !providerEnabledNow) {
+                    if (wantListening && PermissionRequirements.hasAnyLocationPermission(context) && providerEnabledNow) {
+                        attachEngineIfReady()
+                    }
+                    continue
+                }
+
+                if (wantListening && !locationEngine.isRunning()) {
+                    attachEngineIfReady()
+                }
 
                 val output = speedFilter.evaluateFreshness(SystemClock.elapsedRealtimeNanos())
                 if (output.connectionState == GpsConnectionState.SIGNAL_LOST) {
@@ -263,9 +296,6 @@ class LiveGpsTelemetryRepository(
                         alertController.onGpsSignalLost(latestSettings)
                     }
                     _telemetry.update { it.copy(reconnectionAttempts = it.reconnectionAttempts + 1) }
-                    if (!current.isListening) {
-                        attachEngineIfReady()
-                    }
                 }
                 applyFilteredOutput(output)
             }

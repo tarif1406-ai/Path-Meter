@@ -20,6 +20,13 @@ data class SatelliteSummary(
     val meanCn0DbHz: Float?,
 )
 
+enum class LocationEngineStartResult {
+    STARTED,
+    PERMISSION_MISSING,
+    PROVIDER_DISABLED,
+    FAILED,
+}
+
 interface LocationEngineListener {
     fun onGpsFix(fix: RawGpsFix)
     fun onSatelliteStatus(summary: SatelliteSummary)
@@ -28,7 +35,8 @@ interface LocationEngineListener {
 
 /**
  * Offline-first Android LocationManager (GPS_PROVIDER) and GnssStatus engine.
- * Never depends on Google Play Services or internet access — works in Airplane mode.
+ * Never invokes listener callbacks synchronously inside start()/stop() to prevent re-entrancy loops.
+ * Works completely offline (including Airplane mode).
  */
 class LocationEngine(
     private val context: Context,
@@ -39,12 +47,14 @@ class LocationEngine(
 
     private var listener: LocationEngineListener? = null
     private var activeProfile: GpsUpdateProfile? = null
-    private var isRegistered = false
+    private var isLocationRegistered = false
+    private var isGnssRegistered = false
 
     private val locationListener = object : LocationListener {
         override fun onLocationChanged(location: Location) {
             if (location.provider != LocationManager.GPS_PROVIDER) return
-            listener?.onGpsFix(location.toRawGpsFix())
+            val fix = runCatching { location.toRawGpsFix() }.getOrNull() ?: return
+            listener?.onGpsFix(fix)
         }
 
         override fun onProviderEnabled(provider: String) {
@@ -67,28 +77,29 @@ class LocationEngine(
 
     private val gnssStatusCallback = object : GnssStatus.Callback() {
         override fun onSatelliteStatusChanged(status: GnssStatus) {
-            val total = status.satelliteCount
-            var usedCount = 0
-            var cn0Sum = 0f
-            var cn0Count = 0
-            for (i in 0 until total) {
-                val cn0 = status.getCn0DbHz(i)
-                if (status.usedInFix(i)) {
-                    usedCount += 1
-                    if (cn0 > 0f) {
-                        cn0Sum += cn0
-                        cn0Count += 1
+            val summary = runCatching {
+                val total = status.satelliteCount
+                var usedCount = 0
+                var cn0Sum = 0f
+                var cn0Count = 0
+                for (i in 0 until total) {
+                    val cn0 = status.getCn0DbHz(i)
+                    if (status.usedInFix(i)) {
+                        usedCount += 1
+                        if (cn0.isFinite() && cn0 > 0f) {
+                            cn0Sum += cn0
+                            cn0Count += 1
+                        }
                     }
                 }
-            }
-            val meanCn0 = if (cn0Count > 0) cn0Sum / cn0Count else null
-            listener?.onSatelliteStatus(
+                val meanCn0 = if (cn0Count > 0) cn0Sum / cn0Count else null
                 SatelliteSummary(
                     satellitesInView = total,
                     satellitesUsed = usedCount,
                     meanCn0DbHz = meanCn0,
-                ),
-            )
+                )
+            }.getOrNull() ?: return
+            listener?.onSatelliteStatus(summary)
         }
     }
 
@@ -96,33 +107,31 @@ class LocationEngine(
     fun start(
         profile: GpsUpdateProfile,
         engineListener: LocationEngineListener,
-    ): Boolean {
-        val manager = locationManager ?: return false
+    ): LocationEngineStartResult {
+        val manager = locationManager ?: return LocationEngineStartResult.FAILED
         if (!PermissionRequirements.hasFineLocation(context) &&
             !PermissionRequirements.hasCoarseLocation(context)
         ) {
-            return false
+            stop()
+            return LocationEngineStartResult.PERMISSION_MISSING
+        }
+
+        val gpsEnabled = isProviderEnabled()
+        if (!gpsEnabled) {
+            stop()
+            return LocationEngineStartResult.PROVIDER_DISABLED
         }
 
         // Skip re-registration if already running with identical profile & listener.
-        if (isRegistered && activeProfile == profile && listener === engineListener) {
-            return true
+        if (isLocationRegistered && activeProfile == profile && listener === engineListener) {
+            return LocationEngineStartResult.STARTED
         }
 
         stop()
         listener = engineListener
         activeProfile = profile
 
-        val gpsEnabled = runCatching {
-            manager.isProviderEnabled(LocationManager.GPS_PROVIDER)
-        }.getOrDefault(false)
-        engineListener.onProviderAvailabilityChanged(gpsEnabled)
-
-        if (!gpsEnabled) {
-            return false
-        }
-
-        return runCatching {
+        return try {
             manager.requestLocationUpdates(
                 LocationManager.GPS_PROVIDER,
                 profile.minTimeMs,
@@ -130,27 +139,45 @@ class LocationEngine(
                 locationListener,
                 Looper.getMainLooper(),
             )
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                manager.registerGnssStatusCallback(context.mainExecutor, gnssStatusCallback)
-            } else {
-                @Suppress("DEPRECATION")
-                manager.registerGnssStatusCallback(gnssStatusCallback, mainHandler)
+            isLocationRegistered = true
+
+            // Register GnssStatus independently so a device quirk here never kills speed updates.
+            runCatching {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    manager.registerGnssStatusCallback(context.mainExecutor, gnssStatusCallback)
+                } else {
+                    @Suppress("DEPRECATION")
+                    manager.registerGnssStatusCallback(gnssStatusCallback, mainHandler)
+                }
+                isGnssRegistered = true
             }
-            isRegistered = true
-            true
-        }.getOrElse {
+            LocationEngineStartResult.STARTED
+        } catch (_: SecurityException) {
             stop()
-            false
+            LocationEngineStartResult.PERMISSION_MISSING
+        } catch (_: IllegalArgumentException) {
+            stop()
+            LocationEngineStartResult.PROVIDER_DISABLED
+        } catch (_: Throwable) {
+            stop()
+            LocationEngineStartResult.FAILED
         }
     }
 
+    fun isRunning(): Boolean = isLocationRegistered
+
     fun stop() {
         val manager = locationManager
-        if (isRegistered && manager != null) {
-            runCatching { manager.removeUpdates(locationListener) }
-            runCatching { manager.unregisterGnssStatusCallback(gnssStatusCallback) }
+        if (manager != null) {
+            if (isLocationRegistered) {
+                runCatching { manager.removeUpdates(locationListener) }
+            }
+            if (isGnssRegistered) {
+                runCatching { manager.unregisterGnssStatusCallback(gnssStatusCallback) }
+            }
         }
-        isRegistered = false
+        isLocationRegistered = false
+        isGnssRegistered = false
         activeProfile = null
         listener = null
     }
@@ -168,20 +195,25 @@ class LocationEngine(
             SystemClock.elapsedRealtimeNanos()
         }
         val wallTime = if (time > 0L) time else System.currentTimeMillis()
-        val hasSpeedAcc = hasSpeedAccuracy()
+        val hasSpeedFlag = hasSpeed() && speed.isFinite()
+        val hasAccFlag = hasAccuracy() && accuracy.isFinite()
+        val hasSpeedAccFlag = hasSpeedAccuracy() && speedAccuracyMetersPerSecond.isFinite()
+        val hasAltFlag = hasAltitude() && altitude.isFinite()
+        val hasBearingFlag = hasBearing() && bearing.isFinite()
+
         return RawGpsFix(
             wallTimeMs = wallTime,
             elapsedRealtimeNanos = elapsedNanos,
-            hasSpeed = hasSpeed(),
-            speedMs = if (hasSpeed()) speed else null,
-            hasAccuracy = hasAccuracy(),
-            horizontalAccuracyMeters = if (hasAccuracy()) accuracy else null,
-            hasSpeedAccuracy = hasSpeedAcc,
-            speedAccuracyMs = if (hasSpeedAcc) speedAccuracyMetersPerSecond else null,
-            hasAltitude = hasAltitude(),
-            altitudeMeters = if (hasAltitude()) altitude else null,
-            hasBearing = hasBearing(),
-            bearingDegrees = if (hasBearing()) bearing else null,
+            hasSpeed = hasSpeedFlag,
+            speedMs = if (hasSpeedFlag) speed else null,
+            hasAccuracy = hasAccFlag,
+            horizontalAccuracyMeters = if (hasAccFlag) accuracy else null,
+            hasSpeedAccuracy = hasSpeedAccFlag,
+            speedAccuracyMs = if (hasSpeedAccFlag) speedAccuracyMetersPerSecond else null,
+            hasAltitude = hasAltFlag,
+            altitudeMeters = if (hasAltFlag) altitude else null,
+            hasBearing = hasBearingFlag,
+            bearingDegrees = if (hasBearingFlag) bearing else null,
         )
     }
 }
