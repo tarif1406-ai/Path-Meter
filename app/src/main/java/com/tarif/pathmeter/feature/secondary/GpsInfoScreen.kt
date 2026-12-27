@@ -168,7 +168,7 @@ fun GpsInfoScreen(
         ) {
             MetricTile(
                 label = "HORIZ. ACCURACY",
-                value = telemetry.horizontalAccuracyMeters?.let { "±%.1f".format(it) } ?: "--",
+                value = telemetry.horizontalAccuracyMeters?.let { String.format(Locale.US, "±%.1f", it) } ?: "--",
                 unitLabel = "m",
                 subtitle = "Position radius",
                 icon = Icons.Rounded.MyLocation,
@@ -177,7 +177,7 @@ fun GpsInfoScreen(
             )
             MetricTile(
                 label = "SPEED ACCURACY",
-                value = telemetry.speedAccuracyMs?.let { "±%.2f".format(it) } ?: "--",
+                value = telemetry.speedAccuracyMs?.let { String.format(Locale.US, "±%.2f", it) } ?: "--",
                 unitLabel = "m/s",
                 subtitle = "Velocity error",
                 icon = Icons.Rounded.GpsFixed,
@@ -216,7 +216,7 @@ fun GpsInfoScreen(
             DiagnosticRow(
                 icon = Icons.Rounded.SignalCellularAlt,
                 title = "Mean C/N₀ Signal",
-                value = telemetry.meanCn0DbHz?.let { "%.1f dB-Hz".format(it) } ?: "--",
+                value = telemetry.meanCn0DbHz?.let { String.format(Locale.US, "%.1f dB-Hz", it) } ?: "--",
             )
             HorizontalDivider(color = tokens.hairline, modifier = Modifier.padding(vertical = 10.dp))
             DiagnosticRow(
@@ -228,13 +228,13 @@ fun GpsInfoScreen(
             DiagnosticRow(
                 icon = Icons.Rounded.Terrain,
                 title = "Altitude (WGS84)",
-                value = telemetry.altitudeMeters?.let { "%.1f m".format(it) } ?: "--",
+                value = telemetry.altitudeMeters?.let { String.format(Locale.US, "%.1f m", it) } ?: "--",
             )
             HorizontalDivider(color = tokens.hairline, modifier = Modifier.padding(vertical = 10.dp))
             DiagnosticRow(
                 icon = Icons.Rounded.Explore,
                 title = "Bearing",
-                value = telemetry.bearingDegrees?.let { "%.0f°".format(it) } ?: "--",
+                value = telemetry.bearingDegrees?.let { String.format(Locale.US, "%.0f°", it) } ?: "--",
             )
             HorizontalDivider(color = tokens.hairline, modifier = Modifier.padding(vertical = 10.dp))
             DiagnosticRow(
@@ -273,6 +273,15 @@ fun GpsInfoScreen(
             PermissionStatusRow("POST_NOTIFICATIONS", hasNotif)
             Spacer(modifier = Modifier.height(8.dp))
             PermissionStatusRow("GPS_PROVIDER Enabled", providerEnabled)
+
+            if (!hasFine && hasCoarse) {
+                Spacer(modifier = Modifier.height(10.dp))
+                Text(
+                    text = stringResource(R.string.speed_precise_location_body),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = tokens.warning,
+                )
+            }
 
             if (!hasFine || !hasCoarse) {
                 Spacer(modifier = Modifier.height(14.dp))

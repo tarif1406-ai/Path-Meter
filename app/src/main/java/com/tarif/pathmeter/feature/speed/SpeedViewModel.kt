@@ -44,6 +44,9 @@ class SpeedViewModel(
 
     fun selectMode(mode: MovementMode) {
         telemetryRepository.setActiveMode(mode)
+        viewModelScope.launch {
+            settingsRepository.setDefaultMode(mode)
+        }
     }
 
     fun selectUnit(unit: SpeedUnit) {

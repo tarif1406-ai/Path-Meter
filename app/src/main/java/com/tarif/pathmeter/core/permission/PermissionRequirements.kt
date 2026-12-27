@@ -35,6 +35,9 @@ object PermissionRequirements {
     fun hasAnyLocationPermission(context: Context): Boolean =
         hasFineLocation(context) || hasCoarseLocation(context)
 
+    fun hasOnlyCoarseLocation(context: Context): Boolean =
+        !hasFineLocation(context) && hasCoarseLocation(context)
+
     fun hasNotificationPermission(context: Context): Boolean {
         val perm = notificationPermissionIfRequired ?: return true
         return ContextCompat.checkSelfPermission(context, perm) == PackageManager.PERMISSION_GRANTED

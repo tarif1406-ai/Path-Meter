@@ -22,6 +22,8 @@ data class RawGpsFix(
     val altitudeMeters: Double?,
     val hasBearing: Boolean,
     val bearingDegrees: Float?,
+    val latitude: Double? = null,
+    val longitude: Double? = null,
 )
 
 data class FilteredTelemetryOutput(
@@ -60,14 +62,34 @@ class GpsSpeedFilter {
     private var movingDistanceWeightedSum = 0.0
     private var movingDurationMs = 0L
 
-    private var stationaryCandidateCount = 0
-
     fun processFix(
         fix: RawGpsFix,
         mode: MovementMode,
     ): FilteredTelemetryOutput {
-        val hAcc = if (fix.hasAccuracy) fix.horizontalAccuracyMeters else null
-        val sAcc = if (fix.hasSpeedAccuracy) fix.speedAccuracyMs else null
+        val hAcc = if (fix.hasAccuracy && fix.horizontalAccuracyMeters != null &&
+            fix.horizontalAccuracyMeters.isFinite() && fix.horizontalAccuracyMeters >= 0f
+        ) {
+            fix.horizontalAccuracyMeters
+        } else {
+            null
+        }
+        val sAcc = if (fix.hasSpeedAccuracy && fix.speedAccuracyMs != null &&
+            fix.speedAccuracyMs.isFinite() && fix.speedAccuracyMs >= 0f
+        ) {
+            fix.speedAccuracyMs
+        } else {
+            null
+        }
+
+        val prevElapsed = lastAcceptedElapsedNanos
+
+        // Reject duplicate or out-of-order cached fixes so they never reset stale timers.
+        if (prevElapsed != null && fix.elapsedRealtimeNanos <= prevElapsed) {
+            return buildSnapshot(
+                nowElapsedNanos = prevElapsed,
+                accepted = false,
+            )
+        }
 
         // Reject wildly inaccurate position fixes (> 100m horizontal radius).
         if (hAcc != null && hAcc > MAX_ACCEPTABLE_HORIZONTAL_ACCURACY_M) {
@@ -78,19 +100,37 @@ class GpsSpeedFilter {
             )
         }
 
-        val prevElapsed = lastAcceptedElapsedNanos
-        // Update location metadata even if speed isn't present.
-        lastAcceptedElapsedNanos = fix.elapsedRealtimeNanos
-        lastAcceptedWallTimeMs = fix.wallTimeMs
-        lastHorizontalAccuracyMeters = hAcc
-        lastSpeedAccuracyMs = sAcc
-        if (fix.hasAltitude) lastAltitudeMeters = fix.altitudeMeters
-        if (fix.hasBearing) lastBearingDegrees = fix.bearingDegrees
-
         val rawSpeed = if (fix.hasSpeed && fix.speedMs != null && fix.speedMs.isFinite()) {
             fix.speedMs.coerceAtLeast(0f)
         } else {
             null
+        }
+
+        // Spike rejection MUST run before mutating timestamps or location metadata so
+        // rejected fixes never mask stale/signal-lost conditions or corrupt valid readings.
+        if (rawSpeed != null) {
+            val isImpossibleSpike = rawSpeed > mode.maxReasonableSpeedMs &&
+                ((hAcc != null && hAcc > POOR_HORIZONTAL_ACCURACY_M) ||
+                    (sAcc != null && sAcc > POOR_SPEED_ACCURACY_MS))
+            if (isImpossibleSpike) {
+                return buildSnapshot(
+                    nowElapsedNanos = fix.elapsedRealtimeNanos,
+                    accepted = false,
+                    forceSignalWeak = true,
+                )
+            }
+        }
+
+        // Update location metadata only after the fix passes validation.
+        lastAcceptedElapsedNanos = fix.elapsedRealtimeNanos
+        lastAcceptedWallTimeMs = fix.wallTimeMs
+        lastHorizontalAccuracyMeters = hAcc
+        lastSpeedAccuracyMs = sAcc
+        if (fix.hasAltitude && fix.altitudeMeters != null && fix.altitudeMeters.isFinite()) {
+            lastAltitudeMeters = fix.altitudeMeters
+        }
+        if (fix.hasBearing && fix.bearingDegrees != null && fix.bearingDegrees.isFinite()) {
+            lastBearingDegrees = fix.bearingDegrees
         }
 
         if (rawSpeed == null) {
@@ -103,28 +143,10 @@ class GpsSpeedFilter {
             )
         }
 
-        // Spike rejection: impossible speed for the selected movement mode when accuracy is poor.
-        val isImpossibleSpike = rawSpeed > mode.maxReasonableSpeedMs &&
-            ((hAcc != null && hAcc > POOR_HORIZONTAL_ACCURACY_M) ||
-                (sAcc != null && sAcc > POOR_SPEED_ACCURACY_MS))
-        if (isImpossibleSpike) {
-            return buildSnapshot(
-                nowElapsedNanos = fix.elapsedRealtimeNanos,
-                accepted = false,
-                forceSignalWeak = true,
-            )
-        }
-
         // Stationary suppression prevents phantom drift while standing still.
         val stationaryCutoff = stationaryThresholdMs(mode)
         val isLikelyStationary = rawSpeed < stationaryCutoff && (sAcc == null || sAcc < 2.0f)
-        val clampedSpeed = if (isLikelyStationary) {
-            stationaryCandidateCount += 1
-            if (stationaryCandidateCount >= 1) 0f else rawSpeed
-        } else {
-            stationaryCandidateCount = 0
-            rawSpeed
-        }
+        val clampedSpeed = if (isLikelyStationary) 0f else rawSpeed
 
         val previousSmoothed = smoothedSpeedMs
         val filteredSpeed = if (previousSmoothed == null || clampedSpeed == 0f) {
@@ -142,9 +164,11 @@ class GpsSpeedFilter {
         }
 
         // Track time-weighted average speed across moving fixes only.
+        // Avoid weighting the first fix after a long signal outage (e.g., tunnel) by the entire gap.
         if (filteredSpeed >= stationaryCutoff) {
             val dtMs = if (prevElapsed != null) {
-                ((fix.elapsedRealtimeNanos - prevElapsed) / 1_000_000L).coerceIn(100L, 10_000L)
+                val rawDtMs = (fix.elapsedRealtimeNanos - prevElapsed) / 1_000_000L
+                if (rawDtMs > SIGNAL_LOST_THRESHOLD_MS) 1_000L else rawDtMs.coerceIn(100L, 10_000L)
             } else {
                 1_000L
             }
@@ -188,7 +212,6 @@ class GpsSpeedFilter {
         lastSpeedAccuracyMs = null
         lastAltitudeMeters = null
         lastBearingDegrees = null
-        stationaryCandidateCount = 0
         resetSessionStats()
     }
 

@@ -47,7 +47,7 @@ enum class MovementMode(
         id = "car",
         labelRes = R.string.mode_car,
         maxScaleKmh = 240f,
-        majorStepKmh = 40f,
+        majorStepKmh = 20f,
         defaultSpeedLimitKmh = 120,
         maxReasonableSpeedMs = 90f,
     ),

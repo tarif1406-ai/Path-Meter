@@ -23,6 +23,7 @@ data class SatelliteSummary(
 enum class LocationEngineStartResult {
     STARTED,
     PERMISSION_MISSING,
+    PRECISE_PERMISSION_REQUIRED,
     PROVIDER_DISABLED,
     FAILED,
 }
@@ -109,11 +110,13 @@ class LocationEngine(
         engineListener: LocationEngineListener,
     ): LocationEngineStartResult {
         val manager = locationManager ?: return LocationEngineStartResult.FAILED
-        if (!PermissionRequirements.hasFineLocation(context) &&
-            !PermissionRequirements.hasCoarseLocation(context)
-        ) {
+        if (!PermissionRequirements.hasFineLocation(context)) {
             stop()
-            return LocationEngineStartResult.PERMISSION_MISSING
+            return if (PermissionRequirements.hasCoarseLocation(context)) {
+                LocationEngineStartResult.PRECISE_PERMISSION_REQUIRED
+            } else {
+                LocationEngineStartResult.PERMISSION_MISSING
+            }
         }
 
         val gpsEnabled = isProviderEnabled()
@@ -195,11 +198,16 @@ class LocationEngine(
             SystemClock.elapsedRealtimeNanos()
         }
         val wallTime = if (time > 0L) time else System.currentTimeMillis()
-        val hasSpeedFlag = hasSpeed() && speed.isFinite()
-        val hasAccFlag = hasAccuracy() && accuracy.isFinite()
-        val hasSpeedAccFlag = hasSpeedAccuracy() && speedAccuracyMetersPerSecond.isFinite()
+        val hasSpeedFlag = hasSpeed() && speed.isFinite() && speed >= 0f
+        val hasAccFlag = hasAccuracy() && accuracy.isFinite() && accuracy >= 0f
+        val hasSpeedAccFlag = hasSpeedAccuracy() &&
+            speedAccuracyMetersPerSecond.isFinite() &&
+            speedAccuracyMetersPerSecond >= 0f
         val hasAltFlag = hasAltitude() && altitude.isFinite()
         val hasBearingFlag = hasBearing() && bearing.isFinite()
+
+        val hasValidCoord = latitude.isFinite() && longitude.isFinite() &&
+            latitude in -90.0..90.0 && longitude in -180.0..180.0
 
         return RawGpsFix(
             wallTimeMs = wallTime,
@@ -214,6 +222,8 @@ class LocationEngine(
             altitudeMeters = if (hasAltFlag) altitude else null,
             hasBearing = hasBearingFlag,
             bearingDegrees = if (hasBearingFlag) bearing else null,
+            latitude = if (hasValidCoord) latitude else null,
+            longitude = if (hasValidCoord) longitude else null,
         )
     }
 }

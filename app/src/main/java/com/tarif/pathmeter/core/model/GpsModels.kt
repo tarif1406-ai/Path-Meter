@@ -39,6 +39,7 @@ data class GpsTelemetrySnapshot(
     val isStale: Boolean = false,
     val isOverSpeedLimit: Boolean = false,
     val hasLocationPermission: Boolean = false,
+    val isCoarseLocationOnly: Boolean = false,
     val isGpsProviderEnabled: Boolean = false,
     val isListening: Boolean = false,
     val reconnectionAttempts: Int = 0,

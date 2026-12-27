@@ -7,7 +7,7 @@ import com.tarif.pathmeter.core.model.AppSettings
 import com.tarif.pathmeter.core.model.GpsTelemetrySnapshot
 import com.tarif.pathmeter.core.model.MapLayerMode
 import com.tarif.pathmeter.core.model.MovementMode
-import com.tarif.pathmeter.core.model.RecordingState
+import com.tarif.pathmeter.core.tracking.LiveTrackSnapshot
 import com.tarif.pathmeter.data.repository.SettingsRepository
 import com.tarif.pathmeter.data.repository.TelemetryRepository
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -21,15 +21,12 @@ data class TrackUiState(
     val settings: AppSettings = AppSettings(),
     val telemetry: GpsTelemetrySnapshot = GpsTelemetrySnapshot(),
     val mapLayerMode: MapLayerMode = MapLayerMode.OFFLINE_CANVAS,
-    val recordingState: RecordingState = RecordingState.IDLE,
-    val recordedDistanceMeters: Double? = null,
-    val elapsedTimeMs: Long? = null,
-    val movingTimeMs: Long? = null,
+    val liveTrack: LiveTrackSnapshot = LiveTrackSnapshot(),
 )
 
 class TrackViewModel(
     settingsRepository: SettingsRepository,
-    telemetryRepository: TelemetryRepository,
+    private val telemetryRepository: TelemetryRepository,
 ) : ViewModel() {
 
     private val mapLayerMode = MutableStateFlow(MapLayerMode.OFFLINE_CANVAS)
@@ -39,12 +36,14 @@ class TrackViewModel(
         settingsRepository.settings,
         telemetryRepository.telemetry,
         mapLayerMode,
-    ) { mode, settings, telemetry, layerMode ->
+        telemetryRepository.liveTrack,
+    ) { mode, settings, telemetry, layerMode, liveTrack ->
         TrackUiState(
             activeMode = mode,
             settings = settings,
             telemetry = telemetry,
             mapLayerMode = layerMode,
+            liveTrack = liveTrack,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -55,6 +54,12 @@ class TrackViewModel(
     fun setMapLayerMode(mode: MapLayerMode) {
         mapLayerMode.value = mode
     }
+
+    fun startTracking() = telemetryRepository.startTracking()
+    fun pauseTracking() = telemetryRepository.pauseTracking()
+    fun resumeTracking() = telemetryRepository.resumeTracking()
+    fun stopTracking() = telemetryRepository.stopTracking()
+    fun clearTrack() = telemetryRepository.clearTrack()
 
     class Factory(
         private val settingsRepository: SettingsRepository,

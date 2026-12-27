@@ -109,4 +109,105 @@ class GpsSpeedFilterTest {
         assertNull(after.avgSpeedMs)
         assertEquals(10f, after.currentSpeedMs!!, 0.01f)
     }
+
+    @Test
+    fun rejectedSpikeDoesNotCorruptMetadataOrMaskStaleTimer() {
+        val filter = GpsSpeedFilter()
+        val initial = filter.processFix(
+            fix(elapsedMs = 1_000, speedMs = 1.5f, hAcc = 4f, sAcc = 0.25f),
+            MovementMode.WALKING,
+        )
+        val spike = filter.processFix(
+            RawGpsFix(
+                wallTimeMs = 1_700_000_005_000L,
+                elapsedRealtimeNanos = 6_000L * 1_000_000L,
+                hasSpeed = true,
+                speedMs = 28f,
+                hasAccuracy = true,
+                horizontalAccuracyMeters = 45f,
+                hasSpeedAccuracy = true,
+                speedAccuracyMs = 8f,
+                hasAltitude = true,
+                altitudeMeters = 999.0,
+                hasBearing = true,
+                bearingDegrees = 270f,
+            ),
+            MovementMode.WALKING,
+        )
+        assertFalse(spike.accepted)
+        assertEquals(initial.lastValidFixTimestampMs, spike.lastValidFixTimestampMs)
+        assertEquals(4f, spike.horizontalAccuracyMeters!!, 0.001f)
+        assertEquals(0.25f, spike.speedAccuracyMs!!, 0.001f)
+        assertEquals(15.0, spike.altitudeMeters!!, 0.001)
+        assertEquals(90f, spike.bearingDegrees!!, 0.001f)
+        // Because the spike did NOT advance lastAcceptedElapsedNanos, elapsed age is 5s -> STALE.
+        assertEquals(GpsConnectionState.STALE, spike.connectionState)
+        assertNull(spike.currentSpeedMs)
+    }
+
+    @Test
+    fun duplicateAndOutOfOrderFixesAreRejected() {
+        val filter = GpsSpeedFilter()
+        filter.processFix(fix(elapsedMs = 5_000, speedMs = 10f), MovementMode.CAR)
+        val duplicate = filter.processFix(fix(elapsedMs = 5_000, speedMs = 20f), MovementMode.CAR)
+        val outOfOrder = filter.processFix(fix(elapsedMs = 3_000, speedMs = 25f), MovementMode.CAR)
+        assertFalse(duplicate.accepted)
+        assertFalse(outOfOrder.accepted)
+        assertEquals(10f, duplicate.currentSpeedMs!!, 0.001f)
+        assertEquals(10f, outOfOrder.currentSpeedMs!!, 0.001f)
+    }
+
+    @Test
+    fun negativeAccuracyAndSpeedAccuracyAreTreatedAsUnavailable() {
+        val filter = GpsSpeedFilter()
+        val out = filter.processFix(
+            fix(elapsedMs = 1_000, speedMs = 8f, hAcc = -5f, sAcc = -1f),
+            MovementMode.CYCLING,
+        )
+        assertTrue(out.accepted)
+        assertNull(out.horizontalAccuracyMeters)
+        assertNull(out.speedAccuracyMs)
+        assertEquals(8f, out.currentSpeedMs!!, 0.001f)
+    }
+
+    @Test
+    fun timeWeightedAverageAndMaxSpeedCalculateAccuratelyAndIgnoreTunnelGap() {
+        val filter = GpsSpeedFilter()
+        // Fix 1: 10 m/s (nominal dt = 1s)
+        filter.processFix(fix(elapsedMs = 1_000, speedMs = 10f), MovementMode.CAR)
+        // Fix 2: 10 m/s after 3s (dt = 3s) -> steady 10 m/s
+        val f2 = filter.processFix(fix(elapsedMs = 4_000, speedMs = 10f), MovementMode.CAR)
+        assertEquals(10f, f2.avgSpeedMs!!, 0.01f)
+        assertEquals(10f, f2.maxSpeedMs!!, 0.01f)
+
+        // Fix 3: after 30s tunnel gap, speed is 20 m/s (dt should clamp to 1s nominal, NOT 10s).
+        // Filtered speed = 10 + 0.82 * (20 - 10) = 18.2 m/s
+        // Expected avg = (10*4000 + 18.2*1000) / 5000 = 11.64 m/s
+        val f3 = filter.processFix(fix(elapsedMs = 34_000, speedMs = 20f), MovementMode.CAR)
+        assertEquals(18.2f, f3.maxSpeedMs!!, 0.02f)
+        assertEquals(11.64f, f3.avgSpeedMs!!, 0.05f)
+    }
+
+    @Test
+    fun speedUnitConversionsAreExact() {
+        val speedMs = 10f
+        assertEquals(36f, com.tarif.pathmeter.core.model.SpeedUnit.KMH.convertFromMs(speedMs), 0.001f)
+        assertEquals(22.369364f, com.tarif.pathmeter.core.model.SpeedUnit.MPH.convertFromMs(speedMs), 0.001f)
+        assertEquals(10f, com.tarif.pathmeter.core.model.SpeedUnit.MS.convertFromMs(speedMs), 0.001f)
+        assertEquals("36", com.tarif.pathmeter.core.model.SpeedUnit.KMH.formatSpeed(speedMs))
+        assertEquals("10.0", com.tarif.pathmeter.core.model.SpeedUnit.MS.formatSpeed(speedMs))
+        assertEquals("--", com.tarif.pathmeter.core.model.SpeedUnit.KMH.formatSpeed(null))
+    }
+
+    @Test
+    fun allFiveMovementModesReportIdenticalValidGpsSpeed() {
+        val outputs = MovementMode.entries.map { mode ->
+            val filter = GpsSpeedFilter()
+            filter.processFix(fix(elapsedMs = 1_000, speedMs = 2.5f), mode).currentSpeedMs
+        }
+        assertEquals(5, outputs.size)
+        outputs.forEach { speed ->
+            assertEquals(2.5f, speed!!, 0.001f)
+        }
+    }
 }

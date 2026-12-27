@@ -1,7 +1,9 @@
 package com.tarif.pathmeter.feature.speed
 
 import android.content.Intent
+import android.net.Uri
 import android.provider.Settings
+import java.util.Locale
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -103,6 +105,7 @@ fun SpeedScreen(
     }
 
     val statusText = when {
+        telemetry.isCoarseLocationOnly -> stringResource(R.string.speed_precise_location_needed)
         !telemetry.hasLocationPermission -> stringResource(R.string.speed_permission_needed)
         !telemetry.isGpsProviderEnabled -> stringResource(R.string.speed_gps_disabled)
         telemetry.connectionState == GpsConnectionState.SIGNAL_LOST -> stringResource(R.string.speed_signal_lost)
@@ -115,6 +118,18 @@ fun SpeedScreen(
             stringResource(R.string.speed_no_velocity_data)
         telemetry.connectionState == GpsConnectionState.LOCKED -> stringResource(R.string.speed_live_lock)
         else -> stringResource(R.string.speed_waiting_signal)
+    }
+
+    val statusColor = when {
+        telemetry.isCoarseLocationOnly || !telemetry.hasLocationPermission -> tokens.warning
+        !telemetry.isGpsProviderEnabled -> tokens.danger
+        telemetry.connectionState == GpsConnectionState.SIGNAL_LOST -> tokens.danger
+        telemetry.connectionState == GpsConnectionState.STALE -> tokens.warning
+        telemetry.connectionState == GpsConnectionState.SIGNAL_WEAK -> tokens.warning
+        telemetry.isOverSpeedLimit -> tokens.danger
+        telemetry.connectionState == GpsConnectionState.SEARCHING -> colors.primary
+        telemetry.connectionState == GpsConnectionState.LOCKED -> tokens.good
+        else -> colors.onSurfaceVariant
     }
 
     val ambientAccent = if (telemetry.isOverSpeedLimit) tokens.danger else modeAccent
@@ -206,11 +221,26 @@ fun SpeedScreen(
                 mode = uiState.activeMode,
                 unit = unit,
                 speedLimitKmh = limitKmh,
-                statusLabel = statusText,
                 modifier = Modifier
                     .fillMaxWidth(0.84f)
                     .widthIn(max = 320.dp),
             )
+
+            // GPS status label placed cleanly below the meter
+            Surface(
+                shape = RoundedCornerShape(999.dp),
+                color = statusColor.copy(alpha = 0.14f),
+                border = BorderStroke(1.dp, statusColor.copy(alpha = 0.40f)),
+                modifier = Modifier.testTag("speed_status_pill"),
+            ) {
+                Text(
+                    text = statusText,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = statusColor,
+                    maxLines = 1,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                )
+            }
 
             // Unit switcher pills + Reset Max/Avg button
             Row(
@@ -345,7 +375,7 @@ fun SpeedScreen(
             ) {
                 MetricTile(
                     label = stringResource(R.string.speed_h_accuracy_label),
-                    value = telemetry.horizontalAccuracyMeters?.let { "±%.1f".format(it) } ?: "--",
+                    value = telemetry.horizontalAccuracyMeters?.let { String.format(Locale.US, "±%.1f", it) } ?: "--",
                     unitLabel = "m",
                     subtitle = "Lat / Lon fix",
                     icon = Icons.Rounded.MyLocation,
@@ -354,7 +384,7 @@ fun SpeedScreen(
                 )
                 MetricTile(
                     label = stringResource(R.string.speed_s_accuracy_label),
-                    value = telemetry.speedAccuracyMs?.let { "±%.2f".format(it) } ?: "--",
+                    value = telemetry.speedAccuracyMs?.let { String.format(Locale.US, "±%.2f", it) } ?: "--",
                     unitLabel = "m/s",
                     subtitle = "Velocity est.",
                     icon = Icons.Rounded.GpsFixed,
@@ -373,34 +403,70 @@ fun SpeedScreen(
                         contentPadding = PaddingValues(16.dp),
                     ) {
                         Text(
-                            text = stringResource(R.string.speed_permission_needed),
+                            text = if (telemetry.isCoarseLocationOnly) {
+                                stringResource(R.string.speed_precise_location_needed)
+                            } else {
+                                stringResource(R.string.speed_permission_needed)
+                            },
                             style = MaterialTheme.typography.titleSmall,
                             color = tokens.warning,
                         )
                         Spacer(modifier = Modifier.height(6.dp))
                         Text(
-                            text = "Path Meter connects directly to Android LocationManager (GPS_PROVIDER) offline with zero cloud services.",
+                            text = if (telemetry.isCoarseLocationOnly) {
+                                stringResource(R.string.speed_precise_location_body)
+                            } else {
+                                "Path Meter connects directly to Android LocationManager (GPS_PROVIDER) offline with zero cloud services."
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.onSurfaceVariant,
                         )
                         Spacer(modifier = Modifier.height(12.dp))
-                        Button(
-                            onClick = {
-                                permissionLauncher.launch(PermissionRequirements.foregroundLocationPermissions)
-                            },
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = tokens.warning,
-                                contentColor = Color.Black,
-                            ),
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier
-                                .heightIn(min = 48.dp)
-                                .testTag("grant_location_permission_button"),
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Text(
-                                text = stringResource(R.string.action_grant_location),
-                                style = MaterialTheme.typography.labelLarge,
-                            )
+                            Button(
+                                onClick = {
+                                    permissionLauncher.launch(PermissionRequirements.foregroundLocationPermissions)
+                                },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = tokens.warning,
+                                    contentColor = Color.Black,
+                                ),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("grant_location_permission_button"),
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.action_grant_location),
+                                    style = MaterialTheme.typography.labelLarge,
+                                )
+                            }
+                            if (telemetry.isCoarseLocationOnly) {
+                                androidx.compose.material3.OutlinedButton(
+                                    onClick = {
+                                        runCatching {
+                                            context.startActivity(
+                                                Intent(
+                                                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                                    Uri.fromParts("package", context.packageName, null),
+                                                ),
+                                            )
+                                        }
+                                    },
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("open_app_settings_button"),
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.action_open_app_settings),
+                                        style = MaterialTheme.typography.labelLarge,
+                                    )
+                                }
+                            }
                         }
                     }
                 }

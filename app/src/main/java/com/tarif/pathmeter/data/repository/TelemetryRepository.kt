@@ -16,6 +16,8 @@ import com.tarif.pathmeter.core.model.GpsSignalQuality
 import com.tarif.pathmeter.core.model.GpsTelemetrySnapshot
 import com.tarif.pathmeter.core.model.MovementMode
 import com.tarif.pathmeter.core.permission.PermissionRequirements
+import com.tarif.pathmeter.core.tracking.LiveRouteRecorder
+import com.tarif.pathmeter.core.tracking.LiveTrackSnapshot
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -33,11 +35,17 @@ import kotlinx.coroutines.launch
 interface TelemetryRepository {
     val telemetry: StateFlow<GpsTelemetrySnapshot>
     val activeMode: StateFlow<MovementMode>
+    val liveTrack: StateFlow<LiveTrackSnapshot>
     fun setActiveMode(mode: MovementMode)
     fun startListening()
     fun stopListening()
     fun refreshDeviceCapabilityStatus()
     fun resetSessionStats()
+    fun startTracking()
+    fun pauseTracking()
+    fun resumeTracking()
+    fun stopTracking()
+    fun clearTrack()
     fun release()
 }
 
@@ -53,6 +61,7 @@ class LiveGpsTelemetryRepository(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val locationEngine = LocationEngine(context)
     private val speedFilter = GpsSpeedFilter()
+    private val routeRecorder = LiveRouteRecorder()
     private val alertController = SpeedAlertController(context)
 
     private var latestSettings = AppSettings()
@@ -67,6 +76,9 @@ class LiveGpsTelemetryRepository(
 
     private val _telemetry = MutableStateFlow(buildInitialSnapshot())
     override val telemetry: StateFlow<GpsTelemetrySnapshot> = _telemetry.asStateFlow()
+
+    private val _liveTrack = MutableStateFlow(routeRecorder.snapshot())
+    override val liveTrack: StateFlow<LiveTrackSnapshot> = _liveTrack.asStateFlow()
 
     init {
         scope.launch {
@@ -108,14 +120,16 @@ class LiveGpsTelemetryRepository(
         if (wantListening) {
             attachEngineIfReady()
         } else {
-            val hasPerm = PermissionRequirements.hasAnyLocationPermission(context)
+            val hasFine = PermissionRequirements.hasFineLocation(context)
+            val coarseOnly = PermissionRequirements.hasOnlyCoarseLocation(context)
             val providerEnabled = locationEngine.isProviderEnabled()
             _telemetry.update { current ->
                 current.copy(
-                    hasLocationPermission = hasPerm,
+                    hasLocationPermission = hasFine,
+                    isCoarseLocationOnly = coarseOnly,
                     isGpsProviderEnabled = providerEnabled,
                     connectionState = when {
-                        !hasPerm -> GpsConnectionState.PERMISSION_REQUIRED
+                        !hasFine -> GpsConnectionState.PERMISSION_REQUIRED
                         !providerEnabled -> GpsConnectionState.GPS_DISABLED
                         else -> current.connectionState
                     },
@@ -127,6 +141,26 @@ class LiveGpsTelemetryRepository(
     override fun resetSessionStats() {
         speedFilter.resetSessionStats()
         _telemetry.update { it.copy(maxSpeedMs = null, avgSpeedMs = null) }
+    }
+
+    override fun startTracking() {
+        _liveTrack.value = routeRecorder.start(SystemClock.elapsedRealtime())
+    }
+
+    override fun pauseTracking() {
+        _liveTrack.value = routeRecorder.pause(SystemClock.elapsedRealtime())
+    }
+
+    override fun resumeTracking() {
+        _liveTrack.value = routeRecorder.resume(SystemClock.elapsedRealtime())
+    }
+
+    override fun stopTracking() {
+        _liveTrack.value = routeRecorder.stop(SystemClock.elapsedRealtime())
+    }
+
+    override fun clearTrack() {
+        _liveTrack.value = routeRecorder.clear()
     }
 
     override fun release() {
@@ -143,6 +177,18 @@ class LiveGpsTelemetryRepository(
             wasSignalLost = false
         }
         applyFilteredOutput(output)
+
+        if (output.accepted) {
+            _liveTrack.value = routeRecorder.onAcceptedFix(
+                fix = fix,
+                mode = _activeMode.value,
+                filteredSpeedMs = output.currentSpeedMs,
+                isStationary = output.isStationary,
+                horizontalAccuracyMeters = output.horizontalAccuracyMeters,
+                speedAccuracyMs = output.speedAccuracyMs,
+                nowElapsedMs = SystemClock.elapsedRealtime(),
+            )
+        }
     }
 
     override fun onSatelliteStatus(summary: SatelliteSummary) {
@@ -157,6 +203,7 @@ class LiveGpsTelemetryRepository(
 
     override fun onProviderAvailabilityChanged(enabled: Boolean) {
         if (!enabled) {
+            wasSignalLost = false
             speedFilter.clearAll()
             _telemetry.update { current ->
                 current.copy(
@@ -177,13 +224,18 @@ class LiveGpsTelemetryRepository(
                     isStationary = false,
                     isStale = false,
                     isOverSpeedLimit = false,
+                    reconnectionAttempts = 0,
                 )
             }
         } else {
+            val hasFine = PermissionRequirements.hasFineLocation(context)
+            val coarseOnly = PermissionRequirements.hasOnlyCoarseLocation(context)
             _telemetry.update { current ->
                 current.copy(
+                    hasLocationPermission = hasFine,
+                    isCoarseLocationOnly = coarseOnly,
                     isGpsProviderEnabled = true,
-                    connectionState = if (current.hasLocationPermission) {
+                    connectionState = if (hasFine) {
                         GpsConnectionState.SEARCHING
                     } else {
                         GpsConnectionState.PERMISSION_REQUIRED
@@ -201,7 +253,8 @@ class LiveGpsTelemetryRepository(
         isAttaching = true
         try {
             val result = locationEngine.start(latestSettings.gpsUpdateProfile, this)
-            val hasPerm = PermissionRequirements.hasAnyLocationPermission(context)
+            val hasFine = PermissionRequirements.hasFineLocation(context)
+            val coarseOnly = PermissionRequirements.hasOnlyCoarseLocation(context)
             val providerEnabled = locationEngine.isProviderEnabled()
 
             when (result) {
@@ -209,26 +262,47 @@ class LiveGpsTelemetryRepository(
                     _telemetry.update {
                         it.copy(
                             hasLocationPermission = false,
+                            isCoarseLocationOnly = false,
                             isGpsProviderEnabled = providerEnabled,
                             isListening = false,
                             connectionState = GpsConnectionState.PERMISSION_REQUIRED,
                             currentSpeedMs = null,
                             rawSpeedMs = null,
                             isOverSpeedLimit = false,
+                            reconnectionAttempts = 0,
+                        )
+                    }
+                }
+
+                LocationEngineStartResult.PRECISE_PERMISSION_REQUIRED -> {
+                    _telemetry.update {
+                        it.copy(
+                            hasLocationPermission = false,
+                            isCoarseLocationOnly = true,
+                            isGpsProviderEnabled = providerEnabled,
+                            isListening = false,
+                            connectionState = GpsConnectionState.PERMISSION_REQUIRED,
+                            currentSpeedMs = null,
+                            rawSpeedMs = null,
+                            isOverSpeedLimit = false,
+                            reconnectionAttempts = 0,
                         )
                     }
                 }
 
                 LocationEngineStartResult.PROVIDER_DISABLED -> {
+                    wasSignalLost = false
                     _telemetry.update {
                         it.copy(
-                            hasLocationPermission = hasPerm,
+                            hasLocationPermission = hasFine,
+                            isCoarseLocationOnly = coarseOnly,
                             isGpsProviderEnabled = false,
                             isListening = false,
                             connectionState = GpsConnectionState.GPS_DISABLED,
                             currentSpeedMs = null,
                             rawSpeedMs = null,
                             isOverSpeedLimit = false,
+                            reconnectionAttempts = 0,
                         )
                     }
                 }
@@ -244,6 +318,7 @@ class LiveGpsTelemetryRepository(
                         }
                         current.copy(
                             hasLocationPermission = true,
+                            isCoarseLocationOnly = false,
                             isGpsProviderEnabled = true,
                             isListening = true,
                             connectionState = nextState,
@@ -254,7 +329,8 @@ class LiveGpsTelemetryRepository(
                 LocationEngineStartResult.FAILED -> {
                     _telemetry.update { current ->
                         current.copy(
-                            hasLocationPermission = hasPerm,
+                            hasLocationPermission = hasFine,
+                            isCoarseLocationOnly = coarseOnly,
                             isGpsProviderEnabled = providerEnabled,
                             isListening = false,
                             connectionState = GpsConnectionState.ENGINE_OFFLINE,
@@ -272,6 +348,7 @@ class LiveGpsTelemetryRepository(
         watchdogJob = scope.launch {
             while (isActive) {
                 delay(1_000L)
+                _liveTrack.value = routeRecorder.tick(SystemClock.elapsedRealtime())
                 val current = _telemetry.value
                 val providerEnabledNow = locationEngine.isProviderEnabled()
                 if (providerEnabledNow != current.isGpsProviderEnabled) {
@@ -279,7 +356,7 @@ class LiveGpsTelemetryRepository(
                     continue
                 }
                 if (!current.hasLocationPermission || !providerEnabledNow) {
-                    if (wantListening && PermissionRequirements.hasAnyLocationPermission(context) && providerEnabledNow) {
+                    if (wantListening && PermissionRequirements.hasFineLocation(context) && providerEnabledNow) {
                         attachEngineIfReady()
                     }
                     continue
@@ -317,6 +394,9 @@ class LiveGpsTelemetryRepository(
             )
         }
 
+        val isHealthyFix = output.connectionState == GpsConnectionState.LOCKED ||
+            output.connectionState == GpsConnectionState.SIGNAL_WEAK
+
         _telemetry.update { current ->
             current.copy(
                 connectionState = if (!current.hasLocationPermission) {
@@ -340,6 +420,7 @@ class LiveGpsTelemetryRepository(
                 isStationary = output.isStationary,
                 isStale = output.isStale,
                 isOverSpeedLimit = isOverLimit,
+                reconnectionAttempts = if (isHealthyFix) 0 else current.reconnectionAttempts,
             )
         }
     }
@@ -355,15 +436,17 @@ class LiveGpsTelemetryRepository(
     }
 
     private fun buildInitialSnapshot(): GpsTelemetrySnapshot {
-        val hasPerm = PermissionRequirements.hasAnyLocationPermission(context)
+        val hasFine = PermissionRequirements.hasFineLocation(context)
+        val coarseOnly = PermissionRequirements.hasOnlyCoarseLocation(context)
         val providerEnabled = locationEngine.isProviderEnabled()
         return GpsTelemetrySnapshot(
             connectionState = when {
-                !hasPerm -> GpsConnectionState.PERMISSION_REQUIRED
+                !hasFine -> GpsConnectionState.PERMISSION_REQUIRED
                 !providerEnabled -> GpsConnectionState.GPS_DISABLED
                 else -> GpsConnectionState.ENGINE_OFFLINE
             },
-            hasLocationPermission = hasPerm,
+            hasLocationPermission = hasFine,
+            isCoarseLocationOnly = coarseOnly,
             isGpsProviderEnabled = providerEnabled,
         )
     }

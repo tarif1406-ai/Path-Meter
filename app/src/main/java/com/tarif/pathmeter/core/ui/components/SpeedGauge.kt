@@ -1,7 +1,13 @@
 package com.tarif.pathmeter.core.ui.components
 
-import androidx.compose.animation.core.spring
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -25,6 +31,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
@@ -32,6 +39,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.R
 import com.tarif.pathmeter.core.model.MovementMode
 import com.tarif.pathmeter.core.model.SpeedUnit
@@ -48,7 +56,6 @@ fun SpeedGauge(
     mode: MovementMode,
     unit: SpeedUnit,
     speedLimitKmh: Int,
-    statusLabel: String,
     modifier: Modifier = Modifier,
 ) {
     val accent = mode.accentColor()
@@ -74,15 +81,51 @@ fun SpeedGauge(
         label = "speed_gauge_fraction",
     )
 
-    val limitFraction = (speedLimitKmh.toFloat() / mode.maxScaleKmh).coerceIn(0f, 1f)
     val isOverLimit = currentSpeedMs != null &&
-        unit.convertFromMs(currentSpeedMs) > unit.convertFromKmh(speedLimitKmh.toFloat())
-    val activeColor = if (isOverLimit) tokens.danger else accent
-    val tickColor = colors.onSurfaceVariant.copy(alpha = 0.55f)
-    val majorTickColor = colors.onSurface.copy(alpha = 0.85f)
-    val trackColor = colors.surfaceContainerHigh
-    val hairlineColor = tokens.hairline
-    val tickTextStyle = TelemetryTextStyles.GaugeTick.copy(color = colors.onSurfaceVariant)
+        currentSpeedMs > (speedLimitKmh / 3.6f)
+    val dangerProgress by animateFloatAsState(
+        targetValue = if (isOverLimit) 1f else 0f,
+        animationSpec = tween(durationMillis = 220),
+        label = "speed_gauge_danger_progress",
+    )
+    val activeColor by animateColorAsState(
+        targetValue = if (isOverLimit) tokens.danger else accent,
+        animationSpec = tween(durationMillis = 220),
+        label = "speed_gauge_active_color",
+    )
+    val dangerPulse = if (isOverLimit) {
+        val infiniteTransition = rememberInfiniteTransition(label = "speed_gauge_danger_pulse")
+        val pulse by infiniteTransition.animateFloat(
+            initialValue = 0.78f,
+            targetValue = 1.0f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 550),
+                repeatMode = RepeatMode.Reverse,
+            ),
+            label = "danger_pulse_alpha",
+        )
+        pulse
+    } else {
+        1f
+    }
+
+    val dangerTintBright = lerp(tokens.danger, Color.White, 0.32f)
+    val tickColor = lerp(colors.onSurfaceVariant.copy(alpha = 0.55f), tokens.danger.copy(alpha = 0.75f), dangerProgress)
+    val majorTickColor = lerp(colors.onSurface.copy(alpha = 0.9f), dangerTintBright, dangerProgress)
+    val trackColor = lerp(colors.surfaceContainerHigh, tokens.danger.copy(alpha = 0.38f), dangerProgress)
+    val hairlineColor = lerp(tokens.hairline, tokens.danger.copy(alpha = 0.65f), dangerProgress)
+    val labelColor = lerp(colors.onSurfaceVariant, dangerTintBright, dangerProgress)
+
+    val majorCount = if (mode.majorStepKmh > 0f) {
+        (mode.maxScaleKmh / mode.majorStepKmh).roundToInt().coerceAtLeast(1)
+    } else {
+        6
+    }
+    val minorPerMajor = if (majorCount >= 10) 2 else 4
+    val tickTextStyle = TelemetryTextStyles.GaugeTick.copy(
+        color = labelColor,
+        fontSize = if (majorCount >= 10) 9.sp else TelemetryTextStyles.GaugeTick.fontSize,
+    )
     val hasLiveReading = currentSpeedMs != null
 
     Box(
@@ -109,32 +152,60 @@ fun SpeedGauge(
             val totalSweep = 260f
             val needleAngle = startAngle + totalSweep * animatedFraction
 
-            // Ambient radial halo when a speed reading is active, subtle standby glow otherwise
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(
-                        activeColor.copy(alpha = if (hasLiveReading) 0.14f else 0.06f),
-                        Color.Transparent,
+            // Full-meter ambient glow; floods the entire dial red when over speed limit.
+            if (dangerProgress > 0.01f) {
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(
+                            tokens.danger.copy(alpha = 0.42f * dangerProgress * dangerPulse),
+                            tokens.danger.copy(alpha = 0.24f * dangerProgress * dangerPulse),
+                            tokens.danger.copy(alpha = 0.10f * dangerProgress * dangerPulse),
+                        ),
+                        center = center,
+                        radius = minSide / 2f,
                     ),
+                    radius = minSide / 2f,
                     center = center,
+                )
+                drawCircle(
+                    color = tokens.danger.copy(alpha = 0.85f * dangerProgress * dangerPulse),
+                    radius = (minSide / 2f) - 2.dp.toPx(),
+                    center = center,
+                    style = Stroke(width = 3.dp.toPx()),
+                )
+            } else {
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(
+                            activeColor.copy(alpha = if (hasLiveReading) 0.15f else 0.07f),
+                            Color.Transparent,
+                        ),
+                        center = center,
+                        radius = radius * 0.92f,
+                    ),
                     radius = radius * 0.92f,
-                ),
-                radius = radius * 0.92f,
-                center = center,
-            )
+                    center = center,
+                )
+            }
 
             // Subtle inner precision bezel rings
             drawCircle(
                 color = hairlineColor,
-                radius = radius * 0.72f,
+                radius = radius * 0.70f,
                 center = center,
-                style = Stroke(width = 1.dp.toPx()),
+                style = Stroke(width = if (isOverLimit) 1.5.dp.toPx() else 1.dp.toPx()),
             )
             drawCircle(
-                color = activeColor.copy(alpha = if (hasLiveReading) 0.16f else 0.08f),
-                radius = radius * 0.56f,
+                color = activeColor.copy(
+                    alpha = when {
+                        isOverLimit -> 0.55f * dangerPulse
+                        hasLiveReading -> 0.18f
+                        else -> 0.10f
+                    },
+                ),
+                radius = radius * 0.54f,
                 center = center,
-                style = Stroke(width = 1.dp.toPx()),
+                style = Stroke(width = if (isOverLimit) 1.5.dp.toPx() else 1.dp.toPx()),
             )
 
             // Base track arc
@@ -148,33 +219,19 @@ fun SpeedGauge(
                 style = Stroke(width = strokeWidth, cap = StrokeCap.Round),
             )
 
-            // Speed limit alert band along the outer rim
-            val limitStart = startAngle + totalSweep * limitFraction
-            val limitSweep = totalSweep * (1f - limitFraction)
-            if (limitSweep > 2f) {
-                val outerPad = strokeWidth * 0.72f
-                val outerDiameter = arcDiameter + outerPad * 2f
-                val outerTopLeft = Offset(
-                    x = (size.width - outerDiameter) / 2f,
-                    y = (size.height - outerDiameter) / 2f,
-                )
-                drawArc(
-                    color = tokens.danger.copy(alpha = 0.55f),
-                    startAngle = limitStart,
-                    sweepAngle = limitSweep,
-                    useCenter = false,
-                    topLeft = outerTopLeft,
-                    size = Size(outerDiameter, outerDiameter),
-                    style = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round),
-                )
-            }
-
             // Active progress arc
             if (animatedFraction > 0.004f) {
-                val sweepBrush = Brush.sweepGradient(
-                    colors = listOf(accent.copy(alpha = 0.75f), activeColor),
-                    center = center,
-                )
+                val sweepBrush = if (isOverLimit) {
+                    Brush.sweepGradient(
+                        colors = listOf(tokens.danger.copy(alpha = 0.85f), dangerTintBright),
+                        center = center,
+                    )
+                } else {
+                    Brush.sweepGradient(
+                        colors = listOf(accent.copy(alpha = 0.75f), activeColor),
+                        center = center,
+                    )
+                }
                 drawArc(
                     brush = sweepBrush,
                     startAngle = startAngle,
@@ -187,10 +244,12 @@ fun SpeedGauge(
             }
 
             // Major and minor ticks derived cleanly from the movement mode scale
-            val majorCount = 6
-            val minorPerMajor = 4
             val totalTicks = majorCount * minorPerMajor
-            val labelRadius = radius - strokeWidth * 1.45f
+            val labelRadius = if (majorCount >= 10) {
+                radius - strokeWidth * 1.48f
+            } else {
+                radius - strokeWidth * 1.45f
+            }
 
             for (i in 0..totalTicks) {
                 val frac = i.toFloat() / totalTicks
@@ -228,55 +287,47 @@ fun SpeedGauge(
                 }
             }
 
-            // Threshold marker notch
-            val limitAngleRad = limitStart * PI / 180.0
-            drawCircle(
-                color = tokens.danger,
-                radius = 4.dp.toPx(),
-                center = Offset(
-                    center.x + (cos(limitAngleRad) * (radius + strokeWidth * 0.72f)).toFloat(),
-                    center.y + (sin(limitAngleRad) * (radius + strokeWidth * 0.72f)).toFloat(),
-                ),
-            )
-
             // ------------------------------------------------------------------
-            // Analog Speedometer Needle (rotates smoothly with animatedFraction)
-            // Drawn in the outer dial band so the center digital readout stays crisp.
+            // Ultra-Bright Floating Analog Needle (rotates with animatedFraction)
+            // No thin connecting line from center hub; pure illuminated outer blade.
             // ------------------------------------------------------------------
-            val needleColor = if (isOverLimit) tokens.danger else Color.White
-            val needleAlpha = if (hasLiveReading) 1f else 0.58f
-            val needleTipX = center.x + radius + strokeWidth * 0.12f
-            val needleBaseX = center.x + radius * 0.54f
-            val shaftStartX = center.x + radius * 0.16f
-            val needleHalfWidth = (strokeWidth * 0.24f).coerceAtLeast(3.dp.toPx())
+            val needleColor = Color.White
+            val needleGlowColor = if (isOverLimit) tokens.danger else activeColor
+            val needleAlpha = if (hasLiveReading) 1f else 0.94f
+            val needleTipX = center.x + radius + strokeWidth * 0.16f
+            val needleBaseX = center.x + radius * 0.56f
+            val needleHalfWidth = (strokeWidth * 0.25f).coerceAtLeast(3.2.dp.toPx())
 
             rotate(degrees = needleAngle, pivot = center) {
-                // Faint radial guide connecting hub to outer blade for authentic analog feel
-                drawLine(
-                    color = activeColor.copy(alpha = if (hasLiveReading) 0.18f else 0.08f),
-                    start = Offset(shaftStartX, center.y),
-                    end = Offset(needleBaseX, center.y),
-                    strokeWidth = 1.5.dp.toPx(),
-                    cap = StrokeCap.Round,
-                )
-
-                // Soft glowing aura around the analog needle blade
-                val glowPath = Path().apply {
-                    moveTo(needleTipX + 2.dp.toPx(), center.y)
-                    lineTo(needleBaseX - 3.dp.toPx(), center.y - needleHalfWidth * 1.65f)
-                    lineTo(needleBaseX - 3.dp.toPx(), center.y + needleHalfWidth * 1.65f)
+                // Wide soft outer halo around the needle blade
+                val outerGlowPath = Path().apply {
+                    moveTo(needleTipX + 4.dp.toPx(), center.y)
+                    lineTo(needleBaseX - 5.dp.toPx(), center.y - needleHalfWidth * 2.25f)
+                    lineTo(needleBaseX - 5.dp.toPx(), center.y + needleHalfWidth * 2.25f)
                     close()
                 }
                 drawPath(
-                    path = glowPath,
-                    color = activeColor.copy(alpha = if (hasLiveReading) 0.34f else 0.16f),
+                    path = outerGlowPath,
+                    color = needleGlowColor.copy(alpha = if (hasLiveReading) 0.44f else 0.32f),
                 )
 
-                // Tapered precision analog needle blade
+                // Intense inner neon glow around the needle blade
+                val innerGlowPath = Path().apply {
+                    moveTo(needleTipX + 2.dp.toPx(), center.y)
+                    lineTo(needleBaseX - 2.dp.toPx(), center.y - needleHalfWidth * 1.48f)
+                    lineTo(needleBaseX - 2.dp.toPx(), center.y + needleHalfWidth * 1.48f)
+                    close()
+                }
+                drawPath(
+                    path = innerGlowPath,
+                    color = needleGlowColor.copy(alpha = if (hasLiveReading) 0.72f else 0.55f),
+                )
+
+                // Tapered high-luminance analog needle blade
                 val bladePath = Path().apply {
                     moveTo(needleTipX, center.y)
                     lineTo(needleBaseX, center.y - needleHalfWidth)
-                    lineTo(needleBaseX + needleHalfWidth * 0.65f, center.y)
+                    lineTo(needleBaseX + needleHalfWidth * 0.55f, center.y)
                     lineTo(needleBaseX, center.y + needleHalfWidth)
                     close()
                 }
@@ -284,7 +335,7 @@ fun SpeedGauge(
                     path = bladePath,
                     brush = Brush.horizontalGradient(
                         colors = listOf(
-                            activeColor.copy(alpha = needleAlpha * 0.9f),
+                            lerp(needleGlowColor, Color.White, 0.35f).copy(alpha = needleAlpha),
                             needleColor.copy(alpha = needleAlpha),
                         ),
                         startX = needleBaseX,
@@ -292,22 +343,41 @@ fun SpeedGauge(
                     ),
                 )
 
-                // Glowing tip beacon sliding right along the active speed arc
+                // Hot white spine highlight down the center of the blade for crisp brightness
+                drawLine(
+                    color = Color.White.copy(alpha = needleAlpha),
+                    start = Offset(needleBaseX + needleHalfWidth * 0.6f, center.y),
+                    end = Offset(needleTipX - 1.dp.toPx(), center.y),
+                    strokeWidth = 1.6.dp.toPx(),
+                    cap = StrokeCap.Round,
+                )
+
+                // Glowing layered tip beacon sliding along the speed arc
                 drawCircle(
-                    color = activeColor.copy(alpha = if (hasLiveReading) 0.50f else 0.25f),
-                    radius = (strokeWidth * 0.44f).coerceAtLeast(6.dp.toPx()),
+                    color = needleGlowColor.copy(alpha = if (hasLiveReading) 0.58f else 0.42f),
+                    radius = (strokeWidth * 0.54f).coerceAtLeast(7.5.dp.toPx()),
                     center = Offset(center.x + radius, center.y),
                 )
                 drawCircle(
-                    color = needleColor.copy(alpha = needleAlpha),
-                    radius = (strokeWidth * 0.18f).coerceAtLeast(2.5.dp.toPx()),
+                    color = needleGlowColor.copy(alpha = 0.90f),
+                    radius = (strokeWidth * 0.32f).coerceAtLeast(4.5.dp.toPx()),
+                    center = Offset(center.x + radius, center.y),
+                )
+                drawCircle(
+                    color = Color.White.copy(alpha = needleAlpha),
+                    radius = (strokeWidth * 0.20f).coerceAtLeast(3.dp.toPx()),
                     center = Offset(center.x + radius, center.y),
                 )
 
-                // Small crimson/cyan base cap anchoring needle to inner precision bezel
+                // Bright luminous base cap anchoring blade to the outer dial band
                 drawCircle(
-                    color = activeColor.copy(alpha = needleAlpha),
-                    radius = 2.5.dp.toPx(),
+                    color = needleGlowColor.copy(alpha = 0.70f),
+                    radius = 4.2.dp.toPx(),
+                    center = Offset(needleBaseX, center.y),
+                )
+                drawCircle(
+                    color = Color.White.copy(alpha = needleAlpha),
+                    radius = 2.2.dp.toPx(),
                     center = Offset(needleBaseX, center.y),
                 )
             }
@@ -322,7 +392,7 @@ fun SpeedGauge(
             Icon(
                 imageVector = mode.iconVector(),
                 contentDescription = stringResource(R.string.cd_mode_icon),
-                tint = activeColor.copy(alpha = 0.9f),
+                tint = if (isOverLimit) tokens.danger else activeColor.copy(alpha = 0.95f),
                 modifier = Modifier.size(20.dp),
             )
             Text(
@@ -335,12 +405,6 @@ fun SpeedGauge(
                 text = stringResource(unit.labelRes).uppercase(),
                 style = MaterialTheme.typography.labelLarge,
                 color = activeColor,
-            )
-            Text(
-                text = statusLabel,
-                style = MaterialTheme.typography.labelSmall,
-                color = colors.onSurfaceVariant,
-                modifier = Modifier.padding(top = 6.dp),
             )
         }
     }

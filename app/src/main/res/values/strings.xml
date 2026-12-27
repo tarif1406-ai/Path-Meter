@@ -64,8 +64,11 @@
     <string name="speed_stationary_ready">Stationary Standby</string>
     <string name="speed_no_readings_notice">No fabricated readings. Connect GPS engine in Phase 2 for real-time speed from LocationManager.</string>
     <string name="speed_permission_needed">Location permission required to lock satellites</string>
+    <string name="speed_precise_location_needed">Precise location required for GPS speed</string>
+    <string name="speed_precise_location_body">Only Approximate location is allowed. Android 14 requires Precise location (ACCESS_FINE_LOCATION) to read GPS satellites and Doppler speed offline.</string>
     <string name="speed_permission_granted">Location access granted</string>
     <string name="action_grant_location">Allow Location</string>
+    <string name="action_open_app_settings">App Settings</string>
 
     <!-- Track Screen -->
     <string name="track_screen_title">Live Route Track</string>
@@ -75,12 +78,22 @@
     <string name="track_btn_pause">PAUSE</string>
     <string name="track_btn_resume">RESUME</string>
     <string name="track_btn_stop">STOP</string>
+    <string name="track_btn_clear">CLEAR</string>
     <string name="track_distance_label">DISTANCE</string>
     <string name="track_elapsed_label">ELAPSED</string>
     <string name="track_moving_label">MOVING</string>
     <string name="track_speed_label">SPEED</string>
+    <string name="track_avg_label">AVG</string>
+    <string name="track_points_label">POINTS</string>
+    <string name="track_status_recording">REC · LIVE</string>
+    <string name="track_status_paused">PAUSED</string>
+    <string name="track_status_stopped">FINISHED</string>
+    <string name="track_gps_permission_warning">Grant Precise location permission before starting a track.</string>
+    <string name="track_need_gps_warning">Turn on device Location (GPS) to record your live route.</string>
     <string name="track_canvas_empty_title">Coordinate Canvas Ready</string>
-    <string name="track_canvas_empty_body">Zero internet required. Pinch or drag to pan and zoom once GPS points begin recording in Phase 3.</string>
+    <string name="track_canvas_waiting_fix">Waiting for accurate GPS fix…</string>
+    <string name="track_canvas_recording_hint">Zero internet required. Tap START to draw your live route polyline. Pinch or drag to explore.</string>
+    <string name="track_canvas_empty_body">Zero internet required. Pinch or drag to pan and zoom once GPS points begin recording.</string>
     <string name="track_street_empty_title">MapLibre Layer Staged</string>
     <string name="track_street_empty_body">Offline vector tile packs render independently of GPS tracking once enabled in Phase 6.</string>
 
@@ -154,7 +167,7 @@
     <string name="settings_offline_maps">Offline Map Packs</string>
     <string name="settings_local_storage">Local Database Storage</string>
     <string name="settings_gpx_export">GPX Export Metadata</string>
-    <string name="settings_app_version">Version 1.2.3-phase2 (API 26+)</string>
+    <string name="settings_app_version">Version 1.3.0-phase3 (API 26+)</string>
     <string name="settings_privacy_note">Offline-first · Zero cloud · Zero ads · Zero analytics</string>
     <string name="gps_profile_high">High Accuracy (1s / 0m)</string>
     <string name="gps_profile_balanced">Balanced (2s / 2m)</string>

@@ -14,7 +14,11 @@ import com.tarif.pathmeter.data.repository.LiveGpsTelemetryRepository
 import com.tarif.pathmeter.data.repository.SettingsRepository
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -57,6 +61,83 @@ class LocationEngineStartupTest {
             repo.onProviderAvailabilityChanged(true)
             assertNotEquals(GpsConnectionState.PERMISSION_REQUIRED, repo.telemetry.value.connectionState)
             assertNotEquals(GpsConnectionState.GPS_DISABLED, repo.telemetry.value.connectionState)
+        } finally {
+            repo.release()
+        }
+    }
+
+    @Test
+    fun coarseOnlyPermissionFlagsPreciseLocationRequired() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        shadowOf(app).grantPermissions(Manifest.permission.ACCESS_COARSE_LOCATION)
+        val locationManager = app.getSystemService(Context.LOCATION_SERVICE) as LocationManager
+        shadowOf(locationManager).setProviderEnabled(LocationManager.GPS_PROVIDER, true)
+
+        val repo = LiveGpsTelemetryRepository(app, FakeSettingsRepository())
+        try {
+            repo.startListening()
+            val snapshot = repo.telemetry.value
+            assertEquals(GpsConnectionState.PERMISSION_REQUIRED, snapshot.connectionState)
+            assertFalse(snapshot.hasLocationPermission)
+            assertTrue(snapshot.isCoarseLocationOnly)
+            assertFalse(snapshot.isListening)
+        } finally {
+            repo.release()
+        }
+    }
+
+    @Test
+    fun providerDisableClearsLiveTelemetryAndResetsReconnectionState() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        shadowOf(app).grantPermissions(
+            Manifest.permission.ACCESS_FINE_LOCATION,
+            Manifest.permission.ACCESS_COARSE_LOCATION,
+        )
+        val locationManager = app.getSystemService(Context.LOCATION_SERVICE) as LocationManager
+        shadowOf(locationManager).setProviderEnabled(LocationManager.GPS_PROVIDER, true)
+
+        val repo = LiveGpsTelemetryRepository(app, FakeSettingsRepository())
+        try {
+            repo.startListening()
+            repo.onGpsFix(
+                com.tarif.pathmeter.core.gps.RawGpsFix(
+                    wallTimeMs = System.currentTimeMillis(),
+                    elapsedRealtimeNanos = android.os.SystemClock.elapsedRealtimeNanos(),
+                    hasSpeed = true,
+                    speedMs = 12f,
+                    hasAccuracy = true,
+                    horizontalAccuracyMeters = 5f,
+                    hasSpeedAccuracy = true,
+                    speedAccuracyMs = 0.4f,
+                    hasAltitude = true,
+                    altitudeMeters = 20.0,
+                    hasBearing = true,
+                    bearingDegrees = 45f,
+                ),
+            )
+            assertEquals(12f, repo.telemetry.value.currentSpeedMs!!, 0.01f)
+
+            repo.onProviderAvailabilityChanged(false)
+            val afterDisable = repo.telemetry.value
+            assertEquals(GpsConnectionState.GPS_DISABLED, afterDisable.connectionState)
+            assertNull(afterDisable.currentSpeedMs)
+            assertNull(afterDisable.horizontalAccuracyMeters)
+            assertEquals(0, afterDisable.reconnectionAttempts)
+            assertFalse(afterDisable.isListening)
+        } finally {
+            repo.release()
+        }
+    }
+
+    @Test
+    fun allFiveModesCanBeSelectedWithoutErrors() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val repo = LiveGpsTelemetryRepository(app, FakeSettingsRepository())
+        try {
+            MovementMode.entries.forEach { mode ->
+                repo.setActiveMode(mode)
+                assertEquals(mode, repo.activeMode.value)
+            }
         } finally {
             repo.release()
         }

@@ -172,6 +172,11 @@ fun PathMeterApp(appContainer: AppContainer) {
                                 uiState = uiState,
                                 onSelectMapLayer = vm::setMapLayerMode,
                                 onOpenGpsInfo = { navController.navigate(PathMeterRoutes.GPS_INFO) },
+                                onStartTracking = vm::startTracking,
+                                onPauseTracking = vm::pauseTracking,
+                                onResumeTracking = vm::resumeTracking,
+                                onStopTracking = vm::stopTracking,
+                                onClearTrack = vm::clearTrack,
                                 onControlNotice = { msg ->
                                     scope.launch {
                                         snackbarHostState.currentSnackbarData?.dismiss()
