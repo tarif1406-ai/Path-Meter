@@ -1,8 +1,7 @@
 package com.tarif.pathmeter.core.ui.components
 
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -22,8 +21,10 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
@@ -58,28 +59,31 @@ fun SpeedGauge(
 
     val maxScaleInUnit = unit.convertFromKmh(mode.maxScaleKmh)
     val speedInUnit = currentSpeedMs?.let { unit.convertFromMs(it).coerceAtLeast(0f) } ?: 0f
-    val targetFraction = if (maxScaleInUnit > 0f) {
+    val targetFraction = if (maxScaleInUnit > 0f && speedInUnit.isFinite()) {
         (speedInUnit / maxScaleInUnit).coerceIn(0f, 1f)
     } else {
         0f
     }
+    // Natural automotive analog needle spring physics (smooth sweep with slight crisp damping).
     val animatedFraction by animateFloatAsState(
         targetValue = targetFraction,
         animationSpec = spring(
-            dampingRatio = Spring.DampingRatioNoBouncy,
-            stiffness = Spring.StiffnessMediumLow,
+            dampingRatio = 0.78f,
+            stiffness = 180f,
         ),
         label = "speed_gauge_fraction",
     )
 
     val limitFraction = (speedLimitKmh.toFloat() / mode.maxScaleKmh).coerceIn(0f, 1f)
-    val isOverLimit = currentSpeedMs != null && unit.convertFromMs(currentSpeedMs) > unit.convertFromKmh(speedLimitKmh.toFloat())
+    val isOverLimit = currentSpeedMs != null &&
+        unit.convertFromMs(currentSpeedMs) > unit.convertFromKmh(speedLimitKmh.toFloat())
     val activeColor = if (isOverLimit) tokens.danger else accent
     val tickColor = colors.onSurfaceVariant.copy(alpha = 0.55f)
     val majorTickColor = colors.onSurface.copy(alpha = 0.85f)
     val trackColor = colors.surfaceContainerHigh
     val hairlineColor = tokens.hairline
     val tickTextStyle = TelemetryTextStyles.GaugeTick.copy(color = colors.onSurfaceVariant)
+    val hasLiveReading = currentSpeedMs != null
 
     Box(
         modifier = modifier
@@ -103,12 +107,13 @@ fun SpeedGauge(
 
             val startAngle = 140f
             val totalSweep = 260f
+            val needleAngle = startAngle + totalSweep * animatedFraction
 
             // Ambient radial halo when a speed reading is active, subtle standby glow otherwise
             drawCircle(
                 brush = Brush.radialGradient(
                     colors = listOf(
-                        activeColor.copy(alpha = if (currentSpeedMs != null) 0.14f else 0.06f),
+                        activeColor.copy(alpha = if (hasLiveReading) 0.14f else 0.06f),
                         Color.Transparent,
                     ),
                     center = center,
@@ -118,10 +123,16 @@ fun SpeedGauge(
                 center = center,
             )
 
-            // Subtle inner precision ring
+            // Subtle inner precision bezel rings
             drawCircle(
                 color = hairlineColor,
                 radius = radius * 0.72f,
+                center = center,
+                style = Stroke(width = 1.dp.toPx()),
+            )
+            drawCircle(
+                color = activeColor.copy(alpha = if (hasLiveReading) 0.16f else 0.08f),
+                radius = radius * 0.56f,
                 center = center,
                 style = Stroke(width = 1.dp.toPx()),
             )
@@ -227,6 +238,79 @@ fun SpeedGauge(
                     center.y + (sin(limitAngleRad) * (radius + strokeWidth * 0.72f)).toFloat(),
                 ),
             )
+
+            // ------------------------------------------------------------------
+            // Analog Speedometer Needle (rotates smoothly with animatedFraction)
+            // Drawn in the outer dial band so the center digital readout stays crisp.
+            // ------------------------------------------------------------------
+            val needleColor = if (isOverLimit) tokens.danger else Color.White
+            val needleAlpha = if (hasLiveReading) 1f else 0.58f
+            val needleTipX = center.x + radius + strokeWidth * 0.12f
+            val needleBaseX = center.x + radius * 0.54f
+            val shaftStartX = center.x + radius * 0.16f
+            val needleHalfWidth = (strokeWidth * 0.24f).coerceAtLeast(3.dp.toPx())
+
+            rotate(degrees = needleAngle, pivot = center) {
+                // Faint radial guide connecting hub to outer blade for authentic analog feel
+                drawLine(
+                    color = activeColor.copy(alpha = if (hasLiveReading) 0.18f else 0.08f),
+                    start = Offset(shaftStartX, center.y),
+                    end = Offset(needleBaseX, center.y),
+                    strokeWidth = 1.5.dp.toPx(),
+                    cap = StrokeCap.Round,
+                )
+
+                // Soft glowing aura around the analog needle blade
+                val glowPath = Path().apply {
+                    moveTo(needleTipX + 2.dp.toPx(), center.y)
+                    lineTo(needleBaseX - 3.dp.toPx(), center.y - needleHalfWidth * 1.65f)
+                    lineTo(needleBaseX - 3.dp.toPx(), center.y + needleHalfWidth * 1.65f)
+                    close()
+                }
+                drawPath(
+                    path = glowPath,
+                    color = activeColor.copy(alpha = if (hasLiveReading) 0.34f else 0.16f),
+                )
+
+                // Tapered precision analog needle blade
+                val bladePath = Path().apply {
+                    moveTo(needleTipX, center.y)
+                    lineTo(needleBaseX, center.y - needleHalfWidth)
+                    lineTo(needleBaseX + needleHalfWidth * 0.65f, center.y)
+                    lineTo(needleBaseX, center.y + needleHalfWidth)
+                    close()
+                }
+                drawPath(
+                    path = bladePath,
+                    brush = Brush.horizontalGradient(
+                        colors = listOf(
+                            activeColor.copy(alpha = needleAlpha * 0.9f),
+                            needleColor.copy(alpha = needleAlpha),
+                        ),
+                        startX = needleBaseX,
+                        endX = needleTipX,
+                    ),
+                )
+
+                // Glowing tip beacon sliding right along the active speed arc
+                drawCircle(
+                    color = activeColor.copy(alpha = if (hasLiveReading) 0.50f else 0.25f),
+                    radius = (strokeWidth * 0.44f).coerceAtLeast(6.dp.toPx()),
+                    center = Offset(center.x + radius, center.y),
+                )
+                drawCircle(
+                    color = needleColor.copy(alpha = needleAlpha),
+                    radius = (strokeWidth * 0.18f).coerceAtLeast(2.5.dp.toPx()),
+                    center = Offset(center.x + radius, center.y),
+                )
+
+                // Small crimson/cyan base cap anchoring needle to inner precision bezel
+                drawCircle(
+                    color = activeColor.copy(alpha = needleAlpha),
+                    radius = 2.5.dp.toPx(),
+                    center = Offset(needleBaseX, center.y),
+                )
+            }
         }
 
         // Center digital readout

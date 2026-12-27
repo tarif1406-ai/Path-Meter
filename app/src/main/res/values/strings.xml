@@ -154,7 +154,7 @@
     <string name="settings_offline_maps">Offline Map Packs</string>
     <string name="settings_local_storage">Local Database Storage</string>
     <string name="settings_gpx_export">GPX Export Metadata</string>
-    <string name="settings_app_version">Version 1.2.2-phase2 (API 26+)</string>
+    <string name="settings_app_version">Version 1.2.3-phase2 (API 26+)</string>
     <string name="settings_privacy_note">Offline-first · Zero cloud · Zero ads · Zero analytics</string>
     <string name="gps_profile_high">High Accuracy (1s / 0m)</string>
     <string name="gps_profile_balanced">Balanced (2s / 2m)</string>
