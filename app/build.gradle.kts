@@ -16,7 +16,7 @@ android {
     applicationId = "com.tarif.pathmeter"
     minSdk = 26
     targetSdk = 37
-    versionCode = 14
+    versionCode = 15
     versionName = "1.6.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
