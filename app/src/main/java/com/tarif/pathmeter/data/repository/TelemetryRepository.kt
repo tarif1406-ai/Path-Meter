@@ -15,7 +15,9 @@ import com.tarif.pathmeter.core.model.GpsConnectionState
 import com.tarif.pathmeter.core.model.GpsSignalQuality
 import com.tarif.pathmeter.core.model.GpsTelemetrySnapshot
 import com.tarif.pathmeter.core.model.MovementMode
+import com.tarif.pathmeter.core.model.RecordingState
 import com.tarif.pathmeter.core.permission.PermissionRequirements
+import com.tarif.pathmeter.core.service.LocationTrackingService
 import com.tarif.pathmeter.core.tracking.LiveRouteRecorder
 import com.tarif.pathmeter.core.tracking.LiveTrackSnapshot
 import kotlinx.coroutines.CoroutineScope
@@ -46,6 +48,7 @@ interface TelemetryRepository {
     fun resumeTracking()
     fun stopTracking()
     fun clearTrack()
+    fun onForegroundChanged(inForeground: Boolean)
     fun release()
 }
 
@@ -56,6 +59,7 @@ interface TelemetryRepository {
 class LiveGpsTelemetryRepository(
     private val context: Context,
     private val settingsRepository: SettingsRepository,
+    private val tripRepository: TripRepository? = null,
 ) : TelemetryRepository, LocationEngineListener {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -67,6 +71,7 @@ class LiveGpsTelemetryRepository(
     private var latestSettings = AppSettings()
     private var defaultModeSynced = false
     private var wantListening = false
+    private var isInForeground = true
     private var isAttaching = false
     private var watchdogJob: Job? = null
     private var wasSignalLost = false
@@ -143,8 +148,25 @@ class LiveGpsTelemetryRepository(
         _telemetry.update { it.copy(maxSpeedMs = null, avgSpeedMs = null) }
     }
 
+    override fun onForegroundChanged(inForeground: Boolean) {
+        isInForeground = inForeground
+        if (inForeground) {
+            startListening()
+        } else {
+            val activeState = routeRecorder.snapshot().recordingState
+            if (activeState == RecordingState.IDLE) {
+                stopListening()
+            } else {
+                // Keep GPS & watchdog active for screen-off foreground service tracking.
+                startListening()
+            }
+        }
+    }
+
     override fun startTracking() {
         _liveTrack.value = routeRecorder.start(SystemClock.elapsedRealtime())
+        startListening()
+        LocationTrackingService.start(context)
     }
 
     override fun pauseTracking() {
@@ -153,10 +175,34 @@ class LiveGpsTelemetryRepository(
 
     override fun resumeTracking() {
         _liveTrack.value = routeRecorder.resume(SystemClock.elapsedRealtime())
+        startListening()
+        if (!LocationTrackingService.isRunning && isInForeground) {
+            LocationTrackingService.start(context)
+        }
     }
 
     override fun stopTracking() {
-        _liveTrack.value = routeRecorder.stop(SystemClock.elapsedRealtime())
+        val completed = routeRecorder.stop(SystemClock.elapsedRealtime())
+        _liveTrack.value = completed
+        LocationTrackingService.stop(context)
+        if (!isInForeground) {
+            stopListening()
+        }
+        if (tripRepository != null && completed.hasCompletedSession &&
+            (completed.points.isNotEmpty() || completed.totalDistanceMeters > 0.0)
+        ) {
+            val modeSnapshot = _activeMode.value
+            val endMs = System.currentTimeMillis()
+            scope.launch(Dispatchers.IO) {
+                runCatching {
+                    tripRepository.saveCompletedTrack(
+                        track = completed,
+                        mode = modeSnapshot,
+                        endTimeMs = endMs,
+                    )
+                }
+            }
+        }
     }
 
     override fun clearTrack() {

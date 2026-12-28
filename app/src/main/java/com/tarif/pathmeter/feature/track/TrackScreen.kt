@@ -1,5 +1,9 @@
 package com.tarif.pathmeter.feature.track
 
+import android.Manifest
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -18,7 +22,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Stop
@@ -34,6 +37,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
@@ -43,12 +47,14 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.tarif.pathmeter.core.model.MapLayerMode
 import com.tarif.pathmeter.core.model.RecordingState
+import com.tarif.pathmeter.core.permission.PermissionRequirements
 import com.tarif.pathmeter.core.theme.PathMeterThemeTokens
 import com.tarif.pathmeter.core.theme.TelemetryTextStyles
 import com.tarif.pathmeter.core.tracking.GeoMath
 import com.tarif.pathmeter.core.ui.components.GpsStatusBadge
 import com.tarif.pathmeter.core.ui.components.MetricTile
 import com.tarif.pathmeter.core.ui.components.OfflineRouteCanvas
+import com.tarif.pathmeter.core.ui.components.OfflineStreetMapView
 import com.tarif.pathmeter.core.ui.components.accentColor
 
 @Composable
@@ -56,6 +62,7 @@ fun TrackScreen(
     uiState: TrackUiState,
     onSelectMapLayer: (MapLayerMode) -> Unit,
     onOpenGpsInfo: () -> Unit,
+    onOpenOfflineMaps: () -> Unit,
     onStartTracking: () -> Unit,
     onPauseTracking: () -> Unit,
     onResumeTracking: () -> Unit,
@@ -64,6 +71,7 @@ fun TrackScreen(
     onControlNotice: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val context = LocalContext.current
     val colors = MaterialTheme.colorScheme
     val tokens = PathMeterThemeTokens.colors
     val unit = uiState.settings.speedUnit
@@ -72,6 +80,13 @@ fun TrackScreen(
     val telemetry = uiState.telemetry
     val permWarning = stringResource(R.string.track_gps_permission_warning)
     val gpsOffWarning = stringResource(R.string.track_need_gps_warning)
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) {
+        // Start foreground tracking regardless; notification UI is optional if user denies POST_NOTIFICATIONS.
+        onStartTracking()
+    }
 
     Column(
         modifier = modifier
@@ -163,58 +178,12 @@ fun TrackScreen(
                     modeAccent = modeAccent,
                 )
             } else {
-                // Street Map staged panel for Phase 6 MapLibre Native Android
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(colors.surface)
-                        .padding(24.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(56.dp)
-                                .clip(CircleShape)
-                                .background(colors.primaryContainer),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Layers,
-                                contentDescription = null,
-                                tint = colors.primary,
-                                modifier = Modifier.size(28.dp),
-                            )
-                        }
-                        Surface(
-                            shape = RoundedCornerShape(999.dp),
-                            color = colors.surfaceContainerHigh,
-                            border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.35f)),
-                        ) {
-                            Text(
-                                text = "MAPLIBRE · PHASE 6",
-                                style = TelemetryTextStyles.MicroLabel,
-                                color = colors.primary,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                            )
-                        }
-                        Text(
-                            text = stringResource(R.string.track_street_empty_title),
-                            style = MaterialTheme.typography.titleMedium,
-                            color = colors.onBackground,
-                            textAlign = TextAlign.Center,
-                        )
-                        Text(
-                            text = stringResource(R.string.track_street_empty_body),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.onSurfaceVariant,
-                            textAlign = TextAlign.Center,
-                        )
-                    }
-                }
+                OfflineStreetMapView(
+                    track = track,
+                    activePack = uiState.activeMapPack,
+                    modeAccent = modeAccent,
+                    onOpenOfflineMaps = onOpenOfflineMaps,
+                )
             }
         }
 
@@ -297,6 +266,11 @@ fun TrackScreen(
                                 onControlNotice(permWarning)
                             } else if (!telemetry.isGpsProviderEnabled) {
                                 onControlNotice(gpsOffWarning)
+                            } else if (
+                                Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                !PermissionRequirements.hasNotificationPermission(context)
+                            ) {
+                                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                             } else {
                                 onStartTracking()
                             }

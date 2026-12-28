@@ -60,20 +60,19 @@ fun PathMeterApp(appContainer: AppContainer) {
     )
     val settings by settingsViewModel.settings.collectAsStateWithLifecycle()
 
-    // Bind live GPS engine to foreground app lifecycle (Phase 4 moves active trips to a Foreground Service).
+    // Coordinate foreground/background state with TelemetryRepository (keeps GPS alive during active Phase 4 recording).
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner, appContainer) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
-                Lifecycle.Event.ON_START -> appContainer.telemetryRepository.startListening()
-                Lifecycle.Event.ON_STOP -> appContainer.telemetryRepository.stopListening()
+                Lifecycle.Event.ON_START -> appContainer.telemetryRepository.onForegroundChanged(true)
+                Lifecycle.Event.ON_STOP -> appContainer.telemetryRepository.onForegroundChanged(false)
                 else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
-            appContainer.telemetryRepository.stopListening()
         }
     }
 
@@ -165,6 +164,7 @@ fun PathMeterApp(appContainer: AppContainer) {
                                 factory = TrackViewModel.Factory(
                                     appContainer.settingsRepository,
                                     appContainer.telemetryRepository,
+                                    appContainer.offlineMapRepository,
                                 ),
                             )
                             val uiState by vm.uiState.collectAsStateWithLifecycle()
@@ -172,6 +172,7 @@ fun PathMeterApp(appContainer: AppContainer) {
                                 uiState = uiState,
                                 onSelectMapLayer = vm::setMapLayerMode,
                                 onOpenGpsInfo = { navController.navigate(PathMeterRoutes.GPS_INFO) },
+                                onOpenOfflineMaps = { navigateToTab(MainTabDestination.OFFLINE_MAPS) },
                                 onStartTracking = vm::startTracking,
                                 onPauseTracking = vm::pauseTracking,
                                 onResumeTracking = vm::resumeTracking,
@@ -199,13 +200,27 @@ fun PathMeterApp(appContainer: AppContainer) {
 
                         composable(PathMeterRoutes.HISTORY) {
                             val vm: HistoryViewModel = viewModel(
-                                factory = HistoryViewModel.Factory(appContainer.tripRepository),
+                                factory = HistoryViewModel.Factory(
+                                    appContainer.settingsRepository,
+                                    appContainer.tripRepository,
+                                ),
                             )
                             val uiState by vm.uiState.collectAsStateWithLifecycle()
                             HistoryScreen(
                                 uiState = uiState,
                                 onSelectDateFilter = vm::setDateFilter,
                                 onSelectModeFilter = vm::setModeFilter,
+                                onSelectTrip = vm::selectTrip,
+                                onDismissTripDetail = vm::dismissTripDetail,
+                                onRenameTrip = vm::renameTrip,
+                                onDeleteTrip = vm::deleteTrip,
+                                onBuildGpxForSelected = vm::buildGpxForSelected,
+                                onExportNotice = { msg ->
+                                    scope.launch {
+                                        snackbarHostState.currentSnackbarData?.dismiss()
+                                        snackbarHostState.showSnackbar(msg)
+                                    }
+                                },
                             )
                         }
 
@@ -214,7 +229,19 @@ fun PathMeterApp(appContainer: AppContainer) {
                                 factory = OfflineMapsViewModel.Factory(appContainer.offlineMapRepository),
                             )
                             val uiState by vm.uiState.collectAsStateWithLifecycle()
-                            OfflineMapsScreen(uiState = uiState)
+                            OfflineMapsScreen(
+                                uiState = uiState,
+                                onImportPack = vm::importPack,
+                                onSelectPack = vm::selectPack,
+                                onDeletePack = vm::deletePack,
+                                onOpenTrackMap = { navigateToTab(MainTabDestination.TRACK) },
+                                onNotice = { msg ->
+                                    scope.launch {
+                                        snackbarHostState.currentSnackbarData?.dismiss()
+                                        snackbarHostState.showSnackbar(msg)
+                                    }
+                                },
+                            )
                         }
 
                         composable(PathMeterRoutes.SETTINGS) {

@@ -27,14 +27,22 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.tarif.pathmeter.core.theme.PathMeterThemeTokens
+import com.tarif.pathmeter.core.tracking.GeoMath
 import com.tarif.pathmeter.core.ui.components.EmptyStateCard
 import com.tarif.pathmeter.core.ui.components.GlassCard
 import com.tarif.pathmeter.core.ui.components.MetricTile
+import java.util.Locale
 
 @Composable
 fun StatisticsScreen(
@@ -42,6 +50,7 @@ fun StatisticsScreen(
     modifier: Modifier = Modifier,
 ) {
     val colors = MaterialTheme.colorScheme
+    val tokens = PathMeterThemeTokens.colors
     val unit = uiState.settings.speedUnit
 
     Column(
@@ -59,14 +68,22 @@ fun StatisticsScreen(
             color = colors.onBackground,
         )
 
-        EmptyStateCard(
-            icon = Icons.Rounded.BarChart,
-            badgeLabel = "PHASE 5 · ROOM ANALYTICS",
-            title = stringResource(R.string.stats_empty_title),
-            body = stringResource(R.string.stats_empty_body),
-        )
+        if (uiState.tripCount == 0) {
+            EmptyStateCard(
+                icon = Icons.Rounded.BarChart,
+                badgeLabel = "OFFLINE ANALYTICS",
+                title = stringResource(R.string.stats_empty_title),
+                body = stringResource(R.string.stats_empty_body),
+            )
+        } else {
+            Text(
+                text = "${uiState.tripCount} saved ${if (uiState.tripCount == 1) "trip" else "trips"} on this device",
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.onSurfaceVariant,
+            )
+        }
 
-        // All 8 required trip statistic slots (strictly honest placeholders -- zero fake data)
+        // All 8 trip statistic cards powered by real Room aggregates
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             MetricTile(
                 label = stringResource(R.string.stats_distance_label).uppercase(),
@@ -94,7 +111,7 @@ fun StatisticsScreen(
             )
             MetricTile(
                 label = stringResource(R.string.stats_duration_label).uppercase(),
-                value = "--:--",
+                value = uiState.totalDurationMs?.let { GeoMath.formatDuration(it) } ?: "--:--",
                 icon = Icons.Rounded.Timer,
                 modifier = Modifier.weight(1f),
             )
@@ -103,14 +120,14 @@ fun StatisticsScreen(
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             MetricTile(
                 label = stringResource(R.string.stats_moving_time_label).uppercase(),
-                value = "--:--",
-                accentColor = PathMeterThemeTokens.colors.good,
+                value = uiState.movingTimeMs?.let { GeoMath.formatDuration(it) } ?: "--:--",
+                accentColor = tokens.good,
                 modifier = Modifier.weight(1f),
             )
             MetricTile(
                 label = stringResource(R.string.stats_stopped_time_label).uppercase(),
-                value = "--:--",
-                accentColor = PathMeterThemeTokens.colors.warning,
+                value = uiState.stoppedTimeMs?.let { GeoMath.formatDuration(it) } ?: "--:--",
+                accentColor = tokens.warning,
                 modifier = Modifier.weight(1f),
             )
         }
@@ -118,30 +135,39 @@ fun StatisticsScreen(
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             MetricTile(
                 label = stringResource(R.string.stats_elevation_gain_label).uppercase(),
-                value = "--",
+                value = uiState.elevationGainMeters?.let { String.format(Locale.US, "+%.0f", it) } ?: "--",
                 unitLabel = "m",
                 icon = Icons.Rounded.Terrain,
-                accentColor = PathMeterThemeTokens.colors.good,
+                accentColor = tokens.good,
                 modifier = Modifier.weight(1f),
             )
             MetricTile(
                 label = stringResource(R.string.stats_elevation_loss_label).uppercase(),
-                value = "--",
+                value = uiState.elevationLossMeters?.let { String.format(Locale.US, "-%.0f", it) } ?: "--",
                 unitLabel = "m",
                 icon = Icons.Rounded.Terrain,
-                accentColor = PathMeterThemeTokens.colors.warning,
+                accentColor = tokens.warning,
                 modifier = Modifier.weight(1f),
             )
         }
 
-        EmptyChartFrame(
+        // Real Speed Profile Chart for the latest saved trip
+        val speedSeries = uiState.speedSeriesMs.map { unit.convertFromMs(it) }
+        TelemetryLineChartCard(
             title = stringResource(R.string.stats_speed_chart_title),
-            axisHint = "Speed (${stringResource(unit.labelRes)}) vs Time — connects in Phase 5",
+            subtitle = uiState.latestTripTitle?.let { "Latest: $it" } ?: "Record a trip to populate speed curve",
+            values = speedSeries,
+            lineColor = colors.primary,
+            unitLabel = stringResource(unit.labelRes),
         )
 
-        EmptyChartFrame(
+        // Real Elevation Profile Chart for the latest saved trip
+        TelemetryLineChartCard(
             title = stringResource(R.string.stats_elevation_chart_title),
-            axisHint = "Altitude (m) vs Distance — connects in Phase 5",
+            subtitle = uiState.latestTripTitle?.let { "Latest: $it" } ?: "Record a trip to populate elevation curve",
+            values = uiState.elevationSeriesM.map { it.toFloat() },
+            lineColor = tokens.good,
+            unitLabel = "m",
         )
 
         Spacer(modifier = Modifier.height(8.dp))
@@ -149,26 +175,46 @@ fun StatisticsScreen(
 }
 
 @Composable
-private fun EmptyChartFrame(
+private fun TelemetryLineChartCard(
     title: String,
-    axisHint: String,
+    subtitle: String,
+    values: List<Float>,
+    lineColor: Color,
+    unitLabel: String,
 ) {
     val colors = MaterialTheme.colorScheme
     val gridColor = PathMeterThemeTokens.colors.hairline
+    val hasData = values.size >= 2
+    val minVal = if (hasData) values.minOrNull() ?: 0f else 0f
+    val maxVal = if (hasData) values.maxOrNull() ?: 0f else 0f
+
     GlassCard(
         modifier = Modifier.fillMaxWidth(),
         contentPadding = PaddingValues(16.dp),
     ) {
-        Text(
-            text = title,
-            style = MaterialTheme.typography.titleMedium,
-            color = colors.onBackground,
-        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleMedium,
+                color = colors.onBackground,
+            )
+            if (hasData) {
+                Text(
+                    text = String.format(Locale.US, "%.1f – %.1f %s", minVal, maxVal, unitLabel),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = lineColor,
+                )
+            }
+        }
         Spacer(modifier = Modifier.height(10.dp))
         Canvas(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(96.dp),
+                .height(110.dp),
         ) {
             val dash = PathEffect.dashPathEffect(floatArrayOf(8f, 8f), 0f)
             val rows = 3
@@ -182,6 +228,46 @@ private fun EmptyChartFrame(
                     pathEffect = if (i == rows) null else dash,
                 )
             }
+
+            if (hasData) {
+                val range = (maxVal - minVal).coerceAtLeast(1f)
+                val padY = 6.dp.toPx()
+                val usableH = (size.height - padY * 2f).coerceAtLeast(1f)
+                val stepX = size.width / (values.size - 1).coerceAtLeast(1)
+
+                val linePath = Path()
+                val fillPath = Path()
+                values.forEachIndexed { i, v ->
+                    val x = i * stepX
+                    val y = padY + usableH * (1f - ((v - minVal) / range).coerceIn(0f, 1f))
+                    if (i == 0) {
+                        linePath.moveTo(x, y)
+                        fillPath.moveTo(x, size.height)
+                        fillPath.lineTo(x, y)
+                    } else {
+                        linePath.lineTo(x, y)
+                        fillPath.lineTo(x, y)
+                    }
+                }
+                fillPath.lineTo(size.width, size.height)
+                fillPath.close()
+
+                drawPath(
+                    path = fillPath,
+                    brush = Brush.verticalGradient(
+                        colors = listOf(lineColor.copy(alpha = 0.28f), Color.Transparent),
+                    ),
+                )
+                drawPath(
+                    path = linePath,
+                    color = lineColor,
+                    style = Stroke(
+                        width = 2.5.dp.toPx(),
+                        cap = StrokeCap.Round,
+                        join = StrokeJoin.Round,
+                    ),
+                )
+            }
         }
         Spacer(modifier = Modifier.height(8.dp))
         Row(
@@ -190,7 +276,7 @@ private fun EmptyChartFrame(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = axisHint,
+                text = subtitle,
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.onSurfaceVariant,
             )

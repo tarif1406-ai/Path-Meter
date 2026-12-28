@@ -16,8 +16,8 @@ android {
     applicationId = "com.tarif.pathmeter"
     minSdk = 26
     targetSdk = 37
-    versionCode = 10
-    versionName = "1.3.0"
+    versionCode = 14
+    versionName = "1.6.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -117,6 +117,7 @@ dependencies {
   // implementation(libs.firebase.appcheck.debug)
   implementation(libs.kotlinx.coroutines.android)
   implementation(libs.kotlinx.coroutines.core)
+  implementation(libs.maplibre.android)
   // implementation(libs.logging.interceptor)
   // implementation(libs.moshi.kotlin)
   // implementation(libs.okhttp)

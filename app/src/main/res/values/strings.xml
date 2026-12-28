@@ -32,12 +32,6 @@
     <string name="cd_reset_view">Reset canvas view</string>
     <string name="value_unavailable">--</string>
     <string name="label_offline_ready">OFFLINE FIRST</string>
-    <string name="label_phase_1_badge">PHASE 1 FOUNDATION</string>
-    <string name="label_phase_2_pending">Live GNSS engine connects in Phase 2</string>
-    <string name="label_phase_3_pending">Haversine recording &amp; polyline capture connect in Phase 3</string>
-    <string name="label_phase_4_pending">Foreground location service connects in Phase 4</string>
-    <string name="label_phase_5_pending">Room database, charts &amp; GPX export connect in Phase 5</string>
-    <string name="label_phase_6_pending">MapLibre offline tile packs connect in Phase 6</string>
 
     <!-- Speed Screen -->
     <string name="speed_screen_title">PATH METER</string>
@@ -62,7 +56,6 @@
     <string name="cd_reset_speed_stats">Reset max and average speed</string>
     <string name="action_enable_gps">Enable GPS</string>
     <string name="speed_stationary_ready">Stationary Standby</string>
-    <string name="speed_no_readings_notice">No fabricated readings. Connect GPS engine in Phase 2 for real-time speed from LocationManager.</string>
     <string name="speed_permission_needed">Location permission required to lock satellites</string>
     <string name="speed_precise_location_needed">Precise location required for GPS speed</string>
     <string name="speed_precise_location_body">Only Approximate location is allowed. Android 14 requires Precise location (ACCESS_FINE_LOCATION) to read GPS satellites and Doppler speed offline.</string>
@@ -94,8 +87,21 @@
     <string name="track_canvas_waiting_fix">Waiting for accurate GPS fix…</string>
     <string name="track_canvas_recording_hint">Zero internet required. Tap START to draw your live route polyline. Pinch or drag to explore.</string>
     <string name="track_canvas_empty_body">Zero internet required. Pinch or drag to pan and zoom once GPS points begin recording.</string>
-    <string name="track_street_empty_title">MapLibre Layer Staged</string>
-    <string name="track_street_empty_body">Offline vector tile packs render independently of GPS tracking once enabled in Phase 6.</string>
+    <string name="notification_channel_tracking_name">Live GPS Tracking</string>
+    <string name="notification_channel_tracking_desc">Shows live speed, distance, and elapsed time while recording in the background.</string>
+    <string name="notification_tracking_active_title">Path Meter · Recording</string>
+    <string name="notification_tracking_paused_title">Path Meter · Paused</string>
+    <string name="track_street_empty_title">MapLibre Offline Layer Ready</string>
+    <string name="track_street_empty_body">Import an offline MBTiles or PMTiles pack from the Maps tab to display street tiles under your live GPS track.</string>
+    <string name="street_map_no_pack_chip">Import Offline Map</string>
+    <string name="maplibre_attribution_badge">© OpenStreetMap · Offline Mode</string>
+    <string name="maplibre_unavailable_title">Street Map Renderer Unavailable</string>
+    <string name="maplibre_unavailable_body">MapLibre GL could not initialize on this display. Switch to Offline Canvas to keep tracking without interruption.</string>
+    <string name="cd_zoom_in">Zoom in</string>
+    <string name="cd_zoom_out">Zoom out</string>
+    <string name="cd_recenter_map">Recenter map on GPS location</string>
+    <string name="cd_fit_map_pack">Fit active map pack bounds</string>
+    <string name="cd_delete_map_pack">Delete offline map pack</string>
 
     <!-- Statistics Screen -->
     <string name="stats_screen_title">Trip Analytics</string>
@@ -110,7 +116,7 @@
     <string name="stats_speed_chart_title">Speed Profile</string>
     <string name="stats_elevation_chart_title">Elevation Profile</string>
     <string name="stats_empty_title">No Recorded Telemetry Yet</string>
-    <string name="stats_empty_body">Completed trips will populate speed curves, elevation gain/loss, moving ratio, and full performance reports in Phase 5.</string>
+    <string name="stats_empty_body">Completed trips will populate speed curves, elevation gain/loss, moving ratio, and full performance reports here.</string>
 
     <!-- History Screen -->
     <string name="history_screen_title">Trip History</string>
@@ -119,7 +125,16 @@
     <string name="history_filter_week">7 Days</string>
     <string name="history_filter_month">30 Days</string>
     <string name="history_empty_title">Your Journey Log is Empty</string>
-    <string name="history_empty_body">Recorded routes are saved strictly on this device using Room. Replay routes, rename trips, and export GPX files starting in Phase 5.</string>
+    <string name="history_empty_body">Completed trips are automatically saved on this device using Room. Tap any trip to replay routes, rename, delete, or export GPX files.</string>
+    <string name="history_action_rename">Rename</string>
+    <string name="history_action_delete">Delete</string>
+    <string name="history_action_save">Save</string>
+    <string name="history_action_cancel">Cancel</string>
+    <string name="history_action_export_gpx">Export GPX File</string>
+    <string name="history_delete_confirm_title">Delete Trip?</string>
+    <string name="history_delete_confirm_body">This permanently removes the saved route and GPS points from this device.</string>
+    <string name="history_gpx_export_success">GPX file exported successfully.</string>
+    <string name="history_gpx_export_failed">Failed to save GPX file.</string>
 
     <!-- Offline Maps Screen -->
     <string name="maps_screen_title">Offline Maps</string>
@@ -128,9 +143,22 @@
     <string name="maps_storage_packs">0 region packs</string>
     <string name="maps_canvas_badge">Route Canvas: Active (0 KB)</string>
     <string name="maps_attribution_title">Licensing &amp; Attribution</string>
-    <string name="maps_attribution_body">MapLibre Native Android will render licensed offline packs with full OpenStreetMap attribution. Bulk scraping of public standard OSM tile servers is strictly prohibited.</string>
-    <string name="maps_empty_title">No Downloaded Map Packs</string>
-    <string name="maps_empty_body">Downloadable region management and street overlays arrive in Phase 6. The Offline Route Canvas always works without map packs.</string>
+    <string name="maps_attribution_body">MapLibre Native Android renders imported local MBTiles and PMTiles packs with OpenStreetMap attribution. Zero internet access or public OSM tile scraping is used.</string>
+    <string name="maps_empty_title">No Offline Map Packs Yet</string>
+    <string name="maps_empty_body">Tap Import Map Pack to add a local .mbtiles (raster or vector) or .pmtiles archive via Android File Picker. The Offline Route Canvas always works without map packs.</string>
+    <string name="maps_engine_badge">MAPLIBRE · OFFLINE</string>
+    <string name="maps_metric_storage">MAP STORAGE</string>
+    <string name="maps_metric_canvas">ROUTE CANVAS</string>
+    <string name="maps_action_import">Import Map Pack (.mbtiles / .pmtiles)</string>
+    <string name="maps_importing">Importing map pack…</string>
+    <string name="maps_import_success">Imported offline pack: %s</string>
+    <string name="maps_import_failed">Could not import the selected map pack.</string>
+    <string name="maps_active_badge">ACTIVE ON MAP</string>
+    <string name="maps_action_use_pack">Use Pack</string>
+    <string name="maps_action_open_track">Open Map</string>
+    <string name="maps_delete_confirm_title">Delete Map Pack?</string>
+    <string name="maps_delete_confirm_body">Remove \"%s\" from app storage? Your recorded trips and GPS routes will not be affected.</string>
+    <string name="maps_decoupled_notice">GPS engine remains 100% decoupled from map rendering.</string>
 
     <!-- GPS Info Screen -->
     <string name="gps_screen_title">GPS Diagnostics</string>
@@ -167,7 +195,7 @@
     <string name="settings_offline_maps">Offline Map Packs</string>
     <string name="settings_local_storage">Local Database Storage</string>
     <string name="settings_gpx_export">GPX Export Metadata</string>
-    <string name="settings_app_version">Version 1.3.0-phase3 (API 26+)</string>
+    <string name="settings_app_version">Version 1.6.0 (API 26+)</string>
     <string name="settings_privacy_note">Offline-first · Zero cloud · Zero ads · Zero analytics</string>
     <string name="gps_profile_high">High Accuracy (1s / 0m)</string>
     <string name="gps_profile_balanced">Balanced (2s / 2m)</string>

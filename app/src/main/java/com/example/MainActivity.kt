@@ -7,6 +7,7 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import com.tarif.pathmeter.core.di.AppContainer
+import com.tarif.pathmeter.core.di.AppContainerProvider
 import com.tarif.pathmeter.core.navigation.PathMeterApp
 
 class MainActivity : ComponentActivity() {
@@ -18,16 +19,9 @@ class MainActivity : ComponentActivity() {
             statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
         )
-        appContainer = AppContainer(applicationContext)
+        appContainer = AppContainerProvider.get(applicationContext)
         setContent {
             PathMeterApp(appContainer = appContainer)
-        }
-    }
-
-    override fun onDestroy() {
-        super.onDestroy()
-        if (::appContainer.isInitialized) {
-            appContainer.release()
         }
     }
 }
